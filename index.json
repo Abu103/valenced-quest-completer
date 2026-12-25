@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "name": "Quest Completer Plugins",
+  "description": "Quest Completer for Valenced on Android.",
+  "plugins": {
+    "dev.mudas.questcompleter": {
+      "name": "Quest Completer",
+      "description": "Automatically enrolls in and completes Discord Quests in the background.",
+      "author": "mudas (https://github.com/Abu103 \"GitHub\")",
+      "channels": {
+        "latest": "1.0.0"
+      },
+      "versions": {
+        "1.0.0": {
+          "url": "https://abu103.github.io/valenced-quest-completer/pool/dev.mudas.questcompleter@1.0.0.zip",
+          "sha256": "c72ca51eb7099a4910f9cdda0b1317f23e10d235dd914b569081d3aa6f6e94ce",
+          "size": 8595,
+          "dependencies": {
+            "valenced.api": {
+              "version": ">=1 <2"
+            },
+            "discord": {
+              "version": "*"
+            }
+          }
+        }
+      }
+    }
+  }
+}
