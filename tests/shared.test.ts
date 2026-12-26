@@ -8,6 +8,8 @@ import {
 	DebugLog,
 	QuestEngine,
 	chooseTask,
+	buildClaimPayload,
+	buildEnrollPayload,
 	claimQuest,
 	defaultEnrollPayload,
 	defaultSettings,
@@ -398,6 +400,50 @@ describe('quest protocol helpers', () => {
 		const result = await enrollQuest(rest, 'q1')
 		expect(result.ok).toBe(true)
 		expect(body).toEqual(defaultEnrollPayload())
+	})
+
+	it('prefers the quest sealed blob over host enrollment payload', () => {
+		const quest = normalizeQuest({
+			id: 'q1',
+			trafficMetadataSealed: 'quest-seal',
+			config: { taskConfigV2: { tasks: {} } },
+		})!
+		const body = buildEnrollPayload(quest, {
+			location: 12,
+			metadata_sealed: 'host-meta',
+			traffic_metadata_sealed: 'host-traffic',
+		})
+		expect(body.location).toBe(12)
+		expect(body.traffic_metadata_sealed).toBe('quest-seal')
+		expect(body.metadata_sealed).toBe('host-meta')
+		expect(
+			buildClaimPayload({ trafficMetadataSealed: 'quest-seal' } as any),
+		).toEqual({
+			platform: 0,
+			location: 12,
+			is_targeted: false,
+			metadata_sealed: null,
+			traffic_metadata_sealed: 'quest-seal',
+		})
+	})
+
+	it('retries claim with an empty body when the extended body gets HTTP 400', async () => {
+		const calls: Array<{ url: string; body: unknown }> = []
+		const rest: RestClient = {
+			get: async () => ({ ok: true, status: 200, body: [] }),
+			post: async options => {
+				calls.push({ url: options.url, body: options.body })
+				if (calls.length === 1)
+					return { ok: false, status: 400, body: {} }
+				return { ok: true, status: 200, body: {} }
+			},
+		}
+		const payload = buildClaimPayload({
+			trafficMetadataSealed: 's',
+		} as any)
+		const result = await claimQuest(rest, 'q1', undefined, payload)
+		expect(result.ok).toBe(true)
+		expect(calls.map(c => c.body)).toEqual([payload, {}])
 	})
 
 	it('claims, falling back to the legacy endpoint on 404', async () => {

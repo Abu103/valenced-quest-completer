@@ -515,6 +515,43 @@ export function defaultEnrollPayload(): Record<string, unknown> {
 	}
 }
 
+/**
+ * Enrollment body: host payload (Discord's own ad metadata when found) with
+ * the quest's own server-sealed blob taking priority when present.
+ */
+export function buildEnrollPayload(
+	quest: Quest,
+	hostPayload?: Record<string, unknown>,
+): Record<string, unknown> {
+	const body: Record<string, unknown> = {
+		...defaultEnrollPayload(),
+		...(hostPayload ?? {}),
+	}
+	if (quest?.trafficMetadataSealed) {
+		body.traffic_metadata_sealed = quest.trafficMetadataSealed
+	}
+	return body
+}
+
+/** Claim body in the shape the real client sends, with the quest's sealed blob. */
+export function buildClaimPayload(
+	quest: Quest,
+	hostPayload?: Record<string, unknown>,
+): Record<string, unknown> {
+	const body: Record<string, unknown> = {
+		platform: 0,
+		location: QUEST_HOME_MOBILE,
+		is_targeted: false,
+		metadata_sealed: null,
+		traffic_metadata_sealed: quest?.trafficMetadataSealed ?? null,
+		...(hostPayload ?? {}),
+	}
+	if (quest?.trafficMetadataSealed) {
+		body.traffic_metadata_sealed = quest.trafficMetadataSealed
+	}
+	return body
+}
+
 export async function enrollQuest(
 	rest: RestClient | null,
 	questId: string,
@@ -678,11 +715,12 @@ export async function claimQuest(
 	rest: RestClient | null,
 	questId: string,
 	log?: EngineLog,
+	payload?: Record<string, unknown>,
 ): Promise<QuestResponse> {
-	const primary = await postQuest(
+	let primary = await postQuest(
 		rest,
 		`/quests/${questId}/claim-reward`,
-		{},
+		payload ?? {},
 		log,
 		1,
 	)
@@ -690,6 +728,24 @@ export async function claimQuest(
 		`claim ${questId} via claim-reward: HTTP ${primary.status}, ok=${primary.ok}`,
 	)
 	if (primary.ok) return primary
+	if (
+		primary.status === 400 &&
+		payload &&
+		Object.keys(payload).length > 0
+	) {
+		const retry = await postQuest(
+			rest,
+			`/quests/${questId}/claim-reward`,
+			{},
+			log,
+			1,
+		)
+		log?.debug(
+			`claim ${questId} retried with empty body: HTTP ${retry.status}, ok=${retry.ok}`,
+		)
+		if (retry.ok) return retry
+		primary = retry
+	}
 	if (primary.status === 404) {
 		const legacy = await postQuest(
 			rest,

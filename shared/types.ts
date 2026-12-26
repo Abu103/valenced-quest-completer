@@ -182,7 +182,15 @@ export interface EngineHost {
 	log: EngineLog
 	notify(message: string, tone?: 'default' | 'success' | 'critical'): void
 	/** Optional desktop-metadata enrollment body (Valenced adapter). */
-	getEnrollPayload?(questId: string): Record<string, unknown>
+	getEnrollPayload?(
+		questId: string,
+		quest?: Quest,
+	): Record<string, unknown> | undefined
+	/** Optional host claim metadata; the quest sealed blob is applied by the engine. */
+	getClaimPayload?(
+		questId: string,
+		quest?: Quest,
+	): Record<string, unknown> | undefined
 	/**
 	 * Optional client sync: mirror a server reply into Discord's stores and
 	 * return the normalized user status to overlay until the store catches

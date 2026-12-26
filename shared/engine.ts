@@ -20,9 +20,10 @@
 
 import { DebugLog } from './log'
 import {
+	buildClaimPayload,
+	buildEnrollPayload,
 	claimQuest,
 	chooseTask,
-	defaultEnrollPayload,
 	enrollQuest,
 	fetchQuests,
 	isExpired,
@@ -494,7 +495,7 @@ export class QuestEngine {
 		try {
 			let payload: Record<string, unknown> | undefined
 			try {
-				payload = this.host.getEnrollPayload?.(quest.id)
+				payload = this.host.getEnrollPayload?.(quest.id, quest)
 			} catch (error) {
 				this.log.debug('getEnrollPayload threw', error)
 			}
@@ -502,7 +503,7 @@ export class QuestEngine {
 				this.host.getRest(),
 				quest.id,
 				this.log,
-				payload ?? defaultEnrollPayload(),
+				buildEnrollPayload(quest, payload),
 			)
 			if (result.ok) {
 				const status = this.recordServerStatus('enroll', quest.id, result.body)
@@ -543,10 +544,17 @@ export class QuestEngine {
 		if (!manual && (this.claimBlockedUntil.get(quest.id) ?? 0) > now) {
 			return false
 		}
+		let hostClaim: Record<string, unknown> | undefined
+		try {
+			hostClaim = this.host.getClaimPayload?.(quest.id, quest)
+		} catch (error) {
+			this.log.debug('getClaimPayload threw', error)
+		}
 		const result = await claimQuest(
 			this.host.getRest(),
 			quest.id,
 			this.log,
+			buildClaimPayload(quest, hostClaim),
 		)
 		if (result.ok) {
 			this.claimBlockedUntil.delete(quest.id)
