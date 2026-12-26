@@ -16,13 +16,14 @@ import java.lang.reflect.Method
  * Discord's native User-Agent interceptor untouched. Every other request
  * keeps the normal Discord-Android identity.
  *
- * Discord 358 repackages OkHttp (okhttp3.* classes are renamed, so matching
- * by class name or by both "User-Agent" and "Discord-Android" strings in one
- * method finds nothing). Instead, collect every method that references the
- * "User-Agent" string and keep only the ones with the interceptor shape:
+ * Discord 358 repackages OkHttp (okhttp3.* classes are renamed), and DexKit
+ * lookups at plugin start may see no host dexes yet, so candidates come from
+ * a ladder: direct reflective lookup of the known interceptor classes,
+ * then DexKit string scans. Only interceptor-shaped methods are hooked:
  * one interface parameter (the chain) whose proceed method takes a request
  * and returns the same type the candidate returns. That shape is stable
- * across repackaging and renames.
+ * across repackaging and renames. Installation retries on every status
+ * query until it succeeds.
  */
 private const val DESKTOP_UA_PREFIX =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) discord/"
@@ -91,85 +92,129 @@ private fun chainShapeOf(method: Method): ChainShape? {
 val desktopIdentityPlugin = plugin {
     var hookHandles = mutableListOf<XC_MethodHook.Unhook>()
     var status = "unhooked: plugin not started"
+    var stopped = false
+    val installLock = Any()
+
+    fun structural(methods: List<Method>): List<Pair<Method, ChainShape>> =
+        methods.mapNotNull { method -> chainShapeOf(method)?.let { method to it } }
+
+    fun dexkitCandidates(loader: ClassLoader, key: String, eq: Boolean): List<Method>? {
+        val find = FindMethod().apply {
+            matcher {
+                if (eq) usingEqStrings("User-Agent") else usingStrings("User-Agent")
+            }
+        }
+        return dexFinder.findValue<List<MethodData>, List<Method>>(
+            key,
+            { methods -> methods.joinToString("\n") { it.descriptor } },
+            { encoded ->
+                if (encoded.isBlank()) {
+                    emptyList()
+                } else {
+                    encoded.lineSequence()
+                        .map { DexMethod(it).getMethodInstance(loader).apply { isAccessible = true } }
+                        .toList()
+                }
+            },
+        ) { findMethod(find) }
+    }
+
+    fun directCandidates(loader: ClassLoader): List<Pair<Method, ChainShape>> {
+        val out = mutableListOf<Pair<Method, ChainShape>>()
+        val names = listOf(
+            "com.discord.nativeapp.modules.y8",
+            "com.discord.client_info.ClientUserAgent\$DiscordUserAgentInterceptor",
+        )
+        for (name in names) {
+            val clazz = runCatching { loader.loadClass(name) }.getOrNull() ?: continue
+            val methods = runCatching { clazz.declaredMethods.toList() }.getOrDefault(emptyList())
+            for (method in methods) {
+                method.isAccessible = true
+                chainShapeOf(method)?.let { out += method to it }
+            }
+        }
+        return out
+    }
+
+    fun tryInstall() {
+        if (stopped || hookHandles.isNotEmpty()) return
+        val loader = dexFinder.classLoader
+        val found = mutableListOf<Pair<Method, ChainShape>>()
+        val seen = mutableSetOf<String>()
+        fun addAll(list: List<Pair<Method, ChainShape>>) {
+            for (pair in list) {
+                if (seen.add(pair.first.toGenericString())) found += pair
+            }
+        }
+
+        addAll(directCandidates(loader))
+
+        var dexkitStrings: List<Method>? = null
+        var dexkitEq: List<Method>? = null
+        if (found.isEmpty()) {
+            dexkitStrings = dexkitCandidates(loader, "ua-interceptor-candidates-v1", eq = false)
+            addAll(structural(dexkitStrings ?: emptyList()))
+        }
+        if (found.isEmpty()) {
+            dexkitEq = dexkitCandidates(loader, "ua-interceptor-candidates-eq-v1", eq = true)
+            addAll(structural(dexkitEq ?: emptyList()))
+        }
+
+        for ((method, shape) in found) {
+            hookHandles += XposedBridge.hookMethod(
+                method,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        try {
+                            val chain = param.args.getOrNull(0) ?: return
+                            val request = shape.requestGetter.invoke(chain) ?: return
+                            val headers = shape.headersOf(request) ?: return
+                            val userAgent =
+                                shape.headerGetter.invoke(headers, "User-Agent") as? String ?: return
+                            if (userAgent.startsWith(DESKTOP_UA_PREFIX)) {
+                                param.result = shape.proceed.invoke(chain, request)
+                            }
+                        } catch (_: Throwable) {
+                            /* leave the request to Discord's normal interceptor */
+                        }
+                    }
+                }
+            )
+            log.i("$LOG_TAG active: ${method.declaringClass.name}.${method.name}")
+        }
+
+        status = if (hookHandles.isNotEmpty()) {
+            "hooked"
+        } else {
+            "unhooked: interceptor not found (dexkit=${dexkitStrings?.size ?: -1}/${dexkitEq?.size ?: -1})"
+        }
+        if (hookHandles.isEmpty()) log.w("$LOG_TAG: $status")
+    }
 
     start {
         try {
-            val loader = dexFinder.classLoader
-            val candidates = dexFinder.findValue<List<MethodData>, List<Method>>(
-                "ua-interceptor-candidates-v1",
-                { methods -> methods.joinToString("\n") { it.descriptor } },
-                { encoded ->
-                    if (encoded.isBlank()) {
-                        emptyList()
-                    } else {
-                        encoded.lineSequence()
-                            .map { DexMethod(it).getMethodInstance(loader).apply { isAccessible = true } }
-                            .toList()
-                    }
-                },
-            ) {
-                findMethod(FindMethod().apply { matcher { usingStrings("User-Agent") } })
-            } ?: emptyList()
-
-            val interceptors = candidates
-                .distinctBy { it.toGenericString() }
-                .mapNotNull { method -> chainShapeOf(method)?.let { method to it } }
-                .toMutableList()
-
-            // Older Discord builds named the interceptor directly.
-            if (interceptors.isEmpty()) {
-                val legacy = runCatching {
-                    val clazz = loader.loadClass(
-                        "com.discord.client_info.ClientUserAgent\$DiscordUserAgentInterceptor"
-                    )
-                    val chainClass = loader.loadClass("okhttp3.Interceptor\$Chain")
-                    clazz.getDeclaredMethod("intercept", chainClass).apply { isAccessible = true }
-                }.getOrNull()
-                if (legacy != null) {
-                    chainShapeOf(legacy)?.let { interceptors += legacy to it }
-                }
-            }
-
-            for ((method, shape) in interceptors) {
-                hookHandles += XposedBridge.hookMethod(
-                    method,
-                    object : XC_MethodHook() {
-                        override fun beforeHookedMethod(param: MethodHookParam) {
-                            try {
-                                val chain = param.args.getOrNull(0) ?: return
-                                val request = shape.requestGetter.invoke(chain) ?: return
-                                val headers = shape.headersOf(request) ?: return
-                                val userAgent =
-                                    shape.headerGetter.invoke(headers, "User-Agent") as? String ?: return
-                                if (userAgent.startsWith(DESKTOP_UA_PREFIX)) {
-                                    param.result = shape.proceed.invoke(chain, request)
-                                }
-                            } catch (_: Throwable) {
-                                /* leave the request to Discord's normal interceptor */
-                            }
-                        }
-                    }
-                )
-                log.i("$LOG_TAG active: ${method.declaringClass.name}.${method.name}")
-            }
-
-            status = if (hookHandles.isNotEmpty()) {
-                "hooked"
-            } else {
-                "unhooked: User-Agent interceptor not found (${candidates.size} UA methods checked)"
-            }
-            if (hookHandles.isEmpty()) log.w("$LOG_TAG: $status")
+            synchronized(installLock) { tryInstall() }
         } catch (t: Throwable) {
             status = "unhooked: ${t.message ?: t.javaClass.simpleName}"
             log.w("$LOG_TAG unavailable: $status")
         }
 
-        registerNativeMethod("${manifest.id}.desktopIdentity") { _ -> status }
+        registerNativeMethod("${manifest.id}.desktopIdentity") { _ ->
+            synchronized(installLock) {
+                if (!stopped && hookHandles.isEmpty()) {
+                    runCatching { tryInstall() }
+                }
+            }
+            status
+        }
     }
 
     stop {
-        hookHandles.forEach { runCatching { it.unhook() } }
-        hookHandles = mutableListOf()
+        stopped = true
+        synchronized(installLock) {
+            hookHandles.forEach { runCatching { it.unhook() } }
+            hookHandles = mutableListOf()
+        }
         status = "unhooked: plugin stopped"
         log.i("$LOG_TAG stopped")
     }

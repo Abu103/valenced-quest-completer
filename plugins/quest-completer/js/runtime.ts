@@ -164,7 +164,6 @@ function refreshNativeStatus(force = false): {
 	reason: string | null
 } {
 	if (nativeStatusChecked && !force) return nativeDesktopStatus
-	nativeStatusChecked = true
 	try {
 		const reply = String(
 			callNativeMethodSync(
@@ -187,6 +186,7 @@ function refreshNativeStatus(force = false): {
 		}
 		runtimeLog?.debug('native desktop identity check failed', error)
 	}
+	nativeStatusChecked = nativeDesktopStatus.available
 	runtimeLog?.debug(
 		`native desktop identity: ${nativeDesktopStatus.available ? 'hooked' : nativeDesktopStatus.reason}`,
 	)
