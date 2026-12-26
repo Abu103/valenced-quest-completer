@@ -117,7 +117,6 @@ function refreshNativeStatus(force = false): {
 	reason: string | null
 } {
 	if (nativeChecked && !force) return nativeStatus
-	nativeChecked = true
 	try {
 		const reply = String(
 			callNativeMethodSync(
@@ -139,6 +138,7 @@ function refreshNativeStatus(force = false): {
 		}
 		runtimeLog?.debug('native badge desktop identity check failed', error)
 	}
+	nativeChecked = nativeStatus.available
 	return nativeStatus
 }
 
