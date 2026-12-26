@@ -49,6 +49,15 @@ const unsubscribe = () => noop
 			ReactJSXRuntime: { jsx: noop, jsxs: noop, Fragment: 'Fragment' },
 		},
 		components: { Page: componentStub },
+		jsonStorage: {
+			getJsonStorage: () => ({
+				cache: {},
+				get: async () => ({}),
+				set: async () => {},
+			}),
+			pluginStoragePathFor: (_id, file) => file || 'storage.json',
+			JsonStorageUpdateMode: { Merge: 0, Replace: 1, Load: 2 },
+		},
 		externals: {
 			ReactNativeClipboard: { Clipboard: { setString: noop } },
 		},
