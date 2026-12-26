@@ -18,13 +18,18 @@ import {
 } from '@valenced/discord/flux'
 import { getModules, lookupModule } from '@valenced/modules/finders'
 import { withProps } from '@valenced/modules/finders/filters'
+import { callNativeMethodSync } from '@valenced/modules/native'
 import { AppState } from 'react-native'
 import {
 	DebugLog,
 	QuestEngine,
+	applyDesktopRequestHook,
+	buildDesktopHeaders,
+	createDesktopContext,
 	defaultSettings,
 	defaultEnrollPayload,
 	normalizeSettings,
+	rotateDesktopSession,
 	userStatusFromBody,
 	type QuestCompleterSettings,
 	type QuestStoreShape,
@@ -34,16 +39,8 @@ import {
 } from '../../../shared'
 
 interface HttpModule {
-	get(options: {
-		url: string
-		query?: Record<string, unknown>
-		retries?: number
-	}): Promise<{ ok?: boolean; status?: number; body?: any }>
-	post(options: {
-		url: string
-		body?: unknown
-		retries?: number
-	}): Promise<{ ok?: boolean; status?: number; body?: any }>
+	get(options: any): Promise<{ ok?: boolean; status?: number; body?: any }>
+	post(options: any): Promise<{ ok?: boolean; status?: number; body?: any }>
 }
 
 interface LoggerLike {
@@ -73,6 +70,12 @@ let detachModules: (() => void) | null = null
 let detachFlux: (() => void) | null = null
 let fluxTimer: ReturnType<typeof setTimeout> | null = null
 let lastStoreRefreshAt = 0
+let desktopContext = createDesktopContext()
+let nativeDesktopStatus: { available: boolean; reason: string | null } = {
+	available: false,
+	reason: 'not checked',
+}
+let nativeStatusChecked = false
 
 export function getEngine(): QuestEngine | null {
 	return engine
@@ -153,6 +156,85 @@ function getRest(): RestClient | null {
 	return {
 		get: options => http.get(options),
 		post: options => http.post(options),
+	}
+}
+
+function refreshNativeStatus(force = false): {
+	available: boolean
+	reason: string | null
+} {
+	if (nativeStatusChecked && !force) return nativeDesktopStatus
+	nativeStatusChecked = true
+	try {
+		const reply = String(
+			callNativeMethodSync(
+				'dev.zane.questcompleter.desktopIdentity' as any,
+				[] as any,
+			),
+		)
+		if (reply === 'hooked') {
+			nativeDesktopStatus = { available: true, reason: null }
+		} else {
+			nativeDesktopStatus = {
+				available: false,
+				reason: reply || 'native bridge returned no status',
+			}
+		}
+	} catch (error) {
+		nativeDesktopStatus = {
+			available: false,
+			reason: 'native component not loaded',
+		}
+		runtimeLog?.debug('native desktop identity check failed', error)
+	}
+	runtimeLog?.debug(
+		`native desktop identity: ${nativeDesktopStatus.available ? 'hooked' : nativeDesktopStatus.reason}`,
+	)
+	return nativeDesktopStatus
+}
+
+export function getNativeDesktopStatus(): {
+	available: boolean
+	reason: string | null
+} {
+	return refreshNativeStatus(false)
+}
+
+async function desktopHttp(
+	method: 'get' | 'post',
+	options: {
+		url: string
+		body?: unknown
+		query?: Record<string, unknown>
+		retries?: number
+	},
+): Promise<{ ok?: boolean; status?: number; body?: any }> {
+	const http = findRestNow()
+	if (!http) throw new Error('HTTP module unavailable')
+	desktopContext = rotateDesktopSession(desktopContext, Date.now())
+	const headers = buildDesktopHeaders(desktopContext, method)
+	const request: Record<string, unknown> = {
+		url: options.url,
+		headers,
+		onRequestCreated: (created: any) => {
+			try {
+				applyDesktopRequestHook(created, desktopContext, method)
+			} catch (error) {
+				runtimeLog?.debug('desktop request hook failed', error)
+			}
+		},
+	}
+	if (options.body !== undefined) request.body = options.body
+	if (options.query !== undefined) request.query = options.query
+	if (options.retries !== undefined) request.retries = options.retries
+	return method === 'get' ? http.get(request) : http.post(request)
+}
+
+function getDesktopRest(): RestClient | null {
+	if (!refreshNativeStatus(false).available) return null
+	return {
+		get: options => desktopHttp('get', options),
+		post: options => desktopHttp('post', options),
 	}
 }
 
@@ -425,17 +507,20 @@ export function startRuntime(api: RuntimeApi): QuestEngine {
 	}
 
 	getSettings()
+	desktopContext = createDesktopContext()
+	refreshNativeStatus(true)
 	detachModules = attachModules(log)
 
 	const instance = new QuestEngine({
 		getRest,
+		getDesktopRest,
 		getStore: findStoreNow,
 		getSettings,
 		log,
 		notify: (message, tone = 'default') => showToast(message, tone),
 		getEnrollPayload,
 		applyServerStatus,
-		refreshQuests: () => refreshStoreQuests(false),
+		refreshQuests: force => refreshStoreQuests(force === true),
 		isAppActive,
 	})
 	engine = instance
@@ -469,4 +554,6 @@ export function stopRuntime(): void {
 	questStore = null
 	runtimeLog = null
 	runtimeStorage = null
+	nativeStatusChecked = false
+	nativeDesktopStatus = { available: false, reason: 'not checked' }
 }

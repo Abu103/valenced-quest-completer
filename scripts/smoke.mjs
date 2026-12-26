@@ -81,6 +81,11 @@ const unsubscribe = () => noop
 				lookupModule: () => [undefined, undefined],
 				filters: { withProps: () => () => false },
 			},
+			native: {
+				callNativeMethodSync: () => 'unhooked: smoke stub',
+				callNativeMethod: async () => 'unhooked: smoke stub',
+				getBridgeInfo: () => ({ name: 'stub', version: 1 }),
+			},
 		},
 	},
 	console,
