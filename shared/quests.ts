@@ -218,6 +218,13 @@ export function isExpired(quest: Quest, now = Date.now()): boolean {
 	return Number.isFinite(when) && when <= now + EXPIRY_MARGIN_MS
 }
 
+/** Feature flag 36: an Activity quest the phone app reports itself. */
+export const MOBILE_ACTIVITY_QUEST = 36
+
+export function isMobileActivityQuest(quest: Quest): boolean {
+	return Array.isArray(quest.features) && quest.features.includes(MOBILE_ACTIVITY_QUEST)
+}
+
 /**
  * Pick the best task this client can complete for a quest.
  * Video tasks work on a phone identity. Play/Activity heartbeats are only

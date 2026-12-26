@@ -202,7 +202,9 @@ export interface EngineHost {
 		body: any,
 	): QuestUserStatus | null
 	/** Optional: ask the client to refetch its quest list. */
-	refreshQuests?(): void
+	refreshQuests?(force?: boolean): void
+	/** Optional desktop-identity REST client for play/activity heartbeats. */
+	getDesktopRest?(): RestClient | null
 	/** Optional: whether the app is in the foreground. undefined = unknown. */
 	isAppActive?(): boolean | undefined
 }

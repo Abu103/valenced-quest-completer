@@ -27,6 +27,7 @@ import {
 	enrollQuest,
 	fetchQuests,
 	isExpired,
+	isMobileActivityQuest,
 	questProgress,
 	reportVideoProgress,
 	resolveExecutablePath,
@@ -50,6 +51,7 @@ import type {
 	QuestUserStatus,
 	RestClient,
 	ServerStatusKind,
+	TaskChoice,
 	VideoTaskChoice,
 } from './types'
 
@@ -74,6 +76,7 @@ interface RunningQuest {
 	choice: VideoTaskChoice | HeartbeatTaskChoice
 	beatingAsDesktopTask: boolean
 	terminated: boolean
+	rest: RestClient | null
 }
 
 interface Restrictions {
@@ -157,6 +160,17 @@ export class QuestEngine {
 
 	private isPaused(): boolean {
 		return this.host.getSettings().paused === true
+	}
+
+	private taskFor(
+		quest: Quest,
+		settings: QuestCompleterSettings,
+	): TaskChoice {
+		const desktopAvailable = !!this.host.getDesktopRest?.()
+		const heartbeatAllowed =
+			settings.experimentalHeartbeats &&
+			(desktopAvailable || isMobileActivityQuest(quest))
+		return chooseTask(quest, heartbeatAllowed)
 	}
 
 	private sleep(ms: number): Promise<void> {
@@ -381,15 +395,23 @@ export class QuestEngine {
 		entry: RunningQuest,
 	): Promise<boolean> {
 		const { taskType, target, applicationId } = choice
+		const rest = isMobileActivityQuest(quest)
+			? this.host.getRest()
+			: this.host.getDesktopRest?.() ?? null
+		if (!rest) {
+			this.skipUntil.set(quest.id, Date.now() + REFUSED_BACKOFF_MS)
+			this.lastError = 'Desktop identity unavailable'
+			this.log.warn(
+				`Desktop identity unavailable; skipping heartbeat quest ${quest.id}.`,
+			)
+			return false
+		}
+		entry.rest = rest
 		if (!this.executableByQuest.has(quest.id)) {
 			this.executableByQuest.set(
 				quest.id,
 				choice.kind === 'play'
-					? await resolveExecutablePath(
-							this.host.getRest(),
-							applicationId,
-							this.log,
-						)
+					? await resolveExecutablePath(rest, applicationId, this.log)
 					: null,
 			)
 		}
@@ -402,13 +424,13 @@ export class QuestEngine {
 			if (this.isPaused()) {
 				if (!entry.terminated) {
 					entry.terminated = true
-					await this.sendTerminalBeat(quest.id, choice)
+					await this.sendTerminalBeat(quest.id, choice, rest)
 				}
 				return false
 			}
 			const sentAt = Date.now()
 			const reply = await sendHeartbeat(
-				this.host.getRest(),
+				rest,
 				quest.id,
 				applicationId,
 				executablePath,
@@ -469,10 +491,11 @@ export class QuestEngine {
 	private async sendTerminalBeat(
 		questId: string,
 		choice: HeartbeatTaskChoice,
+		rest?: RestClient | null,
 	): Promise<void> {
 		try {
 			await sendHeartbeat(
-				this.host.getRest(),
+				rest ?? this.host.getRest(),
 				questId,
 				choice.applicationId,
 				this.executableByQuest.get(questId) ?? null,
@@ -630,7 +653,7 @@ export class QuestEngine {
 		this.suspendedNotified = false
 
 		try {
-			this.host.refreshQuests?.()
+			this.host.refreshQuests?.(false)
 		} catch (error) {
 			this.log.debug('refreshQuests threw', error)
 		}
@@ -676,7 +699,7 @@ export class QuestEngine {
 			else if (
 				!quest.userStatus?.enrolledAt &&
 				!quest.userStatus?.completedAt &&
-				chooseTask(quest, settings.experimentalHeartbeats) === null
+				this.taskFor(quest, settings) === null
 			)
 				this.log.debug(
 					`scan: skipping quest ${quest.id} (${quest.name}): no completable task (${Object.keys(quest.tasks).join(',') || 'none'})`,
@@ -731,7 +754,7 @@ export class QuestEngine {
 				q =>
 					!q.userStatus?.enrolledAt &&
 					!q.userStatus?.completedAt &&
-					chooseTask(q, settings.experimentalHeartbeats) !== null,
+					this.taskFor(q, settings) !== null,
 			)
 			if (candidate) {
 				this.log.debug(
@@ -772,14 +795,14 @@ export class QuestEngine {
 							q.id === preferred &&
 							q.userStatus?.enrolledAt &&
 							!q.userStatus.completedAt &&
-							chooseTask(q, settings.experimentalHeartbeats) !== null,
+							this.taskFor(q, settings) !== null,
 					)
 				: undefined) ??
 			usable.find(
 				q =>
 					q.userStatus?.enrolledAt &&
 					!q.userStatus.completedAt &&
-					chooseTask(q, settings.experimentalHeartbeats) !== null,
+					this.taskFor(q, settings) !== null,
 			)
 		if (!runnable) {
 			this.log.debug(
@@ -787,7 +810,7 @@ export class QuestEngine {
 			)
 			return
 		}
-		const choice = chooseTask(runnable, settings.experimentalHeartbeats)
+		const choice = this.taskFor(runnable, settings)
 		if (!choice) return
 
 		const entry: RunningQuest = {
@@ -797,6 +820,7 @@ export class QuestEngine {
 			choice,
 			beatingAsDesktopTask: false,
 			terminated: false,
+			rest: null,
 		}
 		this.running = entry
 		this.log.info(
@@ -887,6 +911,7 @@ export class QuestEngine {
 				void this.sendTerminalBeat(
 					entry.questId,
 					choice as HeartbeatTaskChoice,
+					entry.rest,
 				)
 			}
 		}
@@ -903,6 +928,11 @@ export class QuestEngine {
 
 	runScanNow(): void {
 		this.lastEventScanAt = Date.now()
+		try {
+			this.host.refreshQuests?.(true)
+		} catch (error) {
+			this.log.debug('refreshQuests threw', error)
+		}
 		void this.scan(this.generation)
 	}
 
@@ -1006,7 +1036,7 @@ export class QuestEngine {
 		const ignored = new Set(settings.ignoredQuestIds)
 		return quests.map(quest => {
 			const status = quest.userStatus
-			const choice = chooseTask(quest, settings.experimentalHeartbeats)
+			const choice = this.taskFor(quest, settings)
 			const expired = isExpired(quest, now)
 			const isIgnored = ignored.has(quest.id)
 			let state: QuestState
@@ -1014,9 +1044,9 @@ export class QuestEngine {
 			else if (status?.completedAt) state = 'completed'
 			else if (isIgnored) state = 'ignored'
 			else if (expired) state = 'expired'
+			else if (!choice) state = 'unsupported'
 			else if (status?.enrolledAt) state = 'enrolled'
-			else if (choice) state = 'not-enrolled'
-			else state = 'unsupported'
+			else state = 'not-enrolled'
 
 			let detail: string
 			switch (state) {
