@@ -147,11 +147,13 @@ export interface RestClient {
 		url: string
 		query?: Record<string, unknown>
 		retries?: number
+		headers?: Record<string, string>
 	}): Promise<RestResponse>
 	post(options: {
 		url: string
 		body?: unknown
 		retries?: number
+		headers?: Record<string, string>
 	}): Promise<RestResponse>
 }
 
