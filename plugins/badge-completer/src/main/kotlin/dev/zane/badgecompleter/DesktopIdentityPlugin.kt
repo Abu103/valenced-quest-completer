@@ -4,8 +4,8 @@ package dev.zane.badgecompleter
 
 import app.valenced.plugins.plugin
 import app.valenced.xposed.api.registerNativeMethod
-import app.valenced.xposed.hook
 import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XposedBridge
 import java.lang.reflect.Method
 
 /**
@@ -60,20 +60,23 @@ val desktopIdentityPlugin = plugin {
                     ?: headerGetters.firstOrNull()
                     ?: throw IllegalStateException("Request.header not found")
 
-                hookHandle = intercept.hook {
-                    before {
-                        try {
-                            val chain = args.getOrNull(0) ?: return@before
-                            val request = requestGetter.invoke(chain) ?: return@before
-                            val userAgent = headerGetter.invoke(request, "User-Agent") as? String
-                            if (userAgent != null && userAgent.startsWith(DESKTOP_UA_PREFIX)) {
-                                result = proceed.invoke(chain, request)
+                hookHandle = XposedBridge.hookMethod(
+                    intercept,
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            try {
+                                val chain = param.args.getOrNull(0) ?: return
+                                val request = requestGetter.invoke(chain) ?: return
+                                val userAgent = headerGetter.invoke(request, "User-Agent") as? String
+                                if (userAgent != null && userAgent.startsWith(DESKTOP_UA_PREFIX)) {
+                                    param.result = proceed.invoke(chain, request)
+                                }
+                            } catch (_: Throwable) {
+                                /* leave the request to Discord's normal interceptor */
                             }
-                        } catch (_: Throwable) {
-                            /* leave the request to Discord's normal interceptor */
                         }
                     }
-                }
+                )
                 status = "hooked"
                 log.i("Badge desktop identity active: ${intercept.declaringClass.name}.${intercept.name}")
             }
