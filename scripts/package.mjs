@@ -43,8 +43,9 @@ for (const name of readdirSync(pluginsDir).sort()) {
 			files['plugin.jar'] = new Uint8Array(readFileSync(jarPath))
 		} else {
 			console.warn(
-				`! ${name}: plugin.jar not built; packaging JS-only (native heartbeats unavailable)`,
+				`! ${name}: plugin.jar not built; skipping package (native plugin needs the Android build)`,
 			)
+			continue
 		}
 	}
 	const zip = zipSync(files, { level: 9 })
@@ -56,6 +57,7 @@ for (const name of readdirSync(pluginsDir).sort()) {
 	)
 }
 if (packaged === 0) {
-	console.error('No plugins packaged')
-	process.exit(1)
+	console.warn(
+		'Nothing packaged: native plugin.jar artifacts are not built here. Use the Android build (Gradle or CI) to create installable ZIPs.',
+	)
 }

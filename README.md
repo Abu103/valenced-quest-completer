@@ -39,6 +39,19 @@ Plugin id: `dev.zane.questcompleter`. The native Android component is required f
 
 **Out of scope in 3.0**: stream/Go Live quests, achievements, console-only tasks, captcha solving, Vesktop/Vencord port.
 
+## Badge Completer (standalone plugin)
+
+Separate Valenced plugin in the same repository: id `dev.zane.badgecompleter`, version `1.0.0`, JS + native Kotlin component.
+
+- Game Variety: rotates unplayed detectable games from `/games/detectable` (fallback list embedded), sends `launch_game` + initial `running_game_heartbeat` events to `/science`, rotates every N minutes until the target (max 100).
+- Game Time: keeps 1 to 5 games running with 5-minute `running_game_heartbeat` events and 30-minute `POST /activities` play time (1x wall clock; duration clamped to 35 minutes per report), plus `LOCAL_ACTIVITY_UPDATE` presence with real game art.
+- Ledger in `ledger.json` records played games and estimated seconds; analytics token is kept in memory only.
+- HypeSquad: instant official `POST /hypesquad/online` for Bravery (1), Brilliance (2), Balance (3).
+- Requirements: Data personalization ON, Activity sharing ON, status not Invisible, NoTrack badge tracking allowed; badges sync 12 to 72 hours later.
+- Not included in v1: Streaming badge (needs real Go Live + viewer), synthetic "add hours" backfill.
+
+Install from the same repository URL; enable **Badge Completer** separately. It is off by default and requires the native component.
+
 ## Settings overview
 
 | Setting | Default | Notes |
