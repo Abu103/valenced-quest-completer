@@ -24,28 +24,26 @@ val desktopIdentityPlugin = plugin {
     start {
         try {
             val loader = dexFinder.classLoader
-            var intercept: Method? = dexFinder.findMethod {
+            val found = dexFinder.findMethod {
                 matcher {
                     usingStrings("User-Agent", "Discord-Android")
                     paramTypes("okhttp3.Interceptor\$Chain")
                     returnType("okhttp3.Response")
                 }
-            }
-            if (intercept == null) {
-                runCatching {
-                    val clazz = loader.loadClass(
-                        "com.discord.client_info.ClientUserAgent\$DiscordUserAgentInterceptor"
-                    )
-                    val chainClass = loader.loadClass("okhttp3.Interceptor\$Chain")
-                    clazz.getDeclaredMethod("intercept", chainClass).apply {
-                        isAccessible = true
-                    }
-                }.getOrNull()?.let { intercept = it }
-            }
-            if (intercept == null) {
+            } ?: runCatching {
+                val clazz = loader.loadClass(
+                    "com.discord.client_info.ClientUserAgent\$DiscordUserAgentInterceptor"
+                )
+                val chainClass = loader.loadClass("okhttp3.Interceptor\$Chain")
+                clazz.getDeclaredMethod("intercept", chainClass).apply {
+                    isAccessible = true
+                }
+            }.getOrNull()
+            if (found == null) {
                 status = "unhooked: User-Agent interceptor not found"
                 log.w("Badge desktop identity: $status")
             } else {
+                val intercept: Method = found
                 val chainClass = intercept.parameterTypes[0]
                 val proceed = chainClass.methods.firstOrNull { it.parameterCount == 1 }
                     ?: throw IllegalStateException("Chain.proceed not found")

@@ -77,8 +77,10 @@ bun test
 bun run typecheck
 bun run build quest-completer
 node scripts\smoke.mjs
-node scripts\package.mjs
+node scripts\smoke-badge.mjs
 ```
+
+`node scripts\package.mjs` skips native plugins until `plugin.jar` exists; use Gradle/CI to create installable ZIPs.
 
 Native packaging (needs JDK 25, Android SDK build-tools + platform 36, and GitHub Packages `read:packages` for `app.valenced:core` + `app.valenced:api`):
 
