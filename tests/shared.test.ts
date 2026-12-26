@@ -711,6 +711,39 @@ describe('QuestEngine', () => {
 		expect(engine.getStatus().suspendedUntil).toBeTruthy()
 	})
 
+	it('honors REST fallback suspension and enrollment gates when the store is empty', async () => {
+		const future = new Date(Date.now() + 86_400_000).toISOString()
+		const { calls, engine } = setup([], {
+			settings: { autoEnroll: true },
+			reply: (method, url) => {
+				if (method === 'get' && url === '/quests/@me') {
+					return {
+						ok: true,
+						status: 200,
+						body: {
+							quests: [],
+							excluded_quests: ['ex'],
+							quest_access_suspended_until: future,
+							quest_enrollment_blocked_until: future,
+						},
+					}
+				}
+				return { ok: true, status: 200, body: {} }
+			},
+		})
+		engine.start()
+		try {
+			engine.runScanNow()
+			await sleep(100)
+		} finally {
+			engine.stop()
+		}
+		expect(engine.getStatus().suspended).toBe(true)
+		expect(engine.getStatus().suspendedUntil).toBeTruthy()
+		expect(engine.getStatus().enrollmentBlockedUntil).toBeTruthy()
+		expect(calls.some(c => c.method === 'post')).toBe(false)
+	})
+
 	it('does nothing while paused', async () => {
 		const { calls, engine } = setup([rawQuest()], {
 			settings: { paused: true },

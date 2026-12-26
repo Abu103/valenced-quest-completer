@@ -25,7 +25,7 @@ import {
 	claimQuest,
 	chooseTask,
 	enrollQuest,
-	fetchQuests,
+	fetchQuestsWithMeta,
 	isExpired,
 	isMobileActivityQuest,
 	questProgress,
@@ -136,6 +136,8 @@ export class QuestEngine {
 	private lastScanAt: string | null = null
 	private lastError: string | null = null
 	private lastQuests: Quest[] = []
+	private restAccessSuspendedUntil: string | null = null
+	private restEnrollmentBlockedUntil: string | null = null
 	private suspended = false
 	private suspendedUntil: string | null = null
 	private enrollmentBlockedUntil: string | null = null
@@ -213,39 +215,56 @@ export class QuestEngine {
 	}
 
 	private readRestrictions(now: number): Restrictions {
-		const suspendedUntilRaw =
+		const storeSuspendedRaw =
 			this.flag('questAccessSuspendedUntil') ??
 			this.flag('questAccessSuspendedUntilDate')
-		const suspendedUntilMs = this.parseTime(suspendedUntilRaw)
+		const storeSuspendedMs = this.parseTime(storeSuspendedRaw)
+		const restSuspendedMs = this.parseTime(this.restAccessSuspendedUntil)
+		const suspendedUntilMs = Math.max(
+			Number.isFinite(storeSuspendedMs) ? storeSuspendedMs : 0,
+			Number.isFinite(restSuspendedMs) ? restSuspendedMs : 0,
+		)
 		const suspended =
 			this.flag('isQuestAccessSuspended') === true ||
-			(Number.isFinite(suspendedUntilMs) && suspendedUntilMs > now)
-		const blockedRaw =
-			this.flag('questEnrollmentBlockedUntil') ??
-			this.flag('enrollmentBlockedUntil') ??
-			this.enrollmentBlockedUntil
-		const blockedMs = Math.max(
-			Number.isFinite(this.parseTime(blockedRaw)) ? this.parseTime(blockedRaw) : 0,
+			(suspendedUntilMs > now)
+		const blockedRaw = Math.max(
+			Number.isFinite(this.parseTime(this.flag('questEnrollmentBlockedUntil')))
+				? this.parseTime(this.flag('questEnrollmentBlockedUntil'))
+				: 0,
+			Number.isFinite(this.parseTime(this.flag('enrollmentBlockedUntil')))
+				? this.parseTime(this.flag('enrollmentBlockedUntil'))
+				: 0,
+			Number.isFinite(this.parseTime(this.restEnrollmentBlockedUntil))
+				? this.parseTime(this.restEnrollmentBlockedUntil)
+				: 0,
 			this.localEnrollBlockedUntil,
 		)
 		return {
 			suspended,
-			suspendedUntil: Number.isFinite(suspendedUntilMs)
-				? new Date(suspendedUntilMs).toISOString()
-				: null,
+			suspendedUntil:
+				suspendedUntilMs > 0
+					? new Date(suspendedUntilMs).toISOString()
+					: null,
 			enrollmentBlockedUntil:
-				blockedMs > now ? new Date(blockedMs).toISOString() : null,
-			blockedUntilMs: blockedMs,
+				blockedRaw > now ? new Date(blockedRaw).toISOString() : null,
+			blockedUntilMs: blockedRaw,
 		}
 	}
 
 	private async loadQuests(): Promise<Quest[]> {
-		const quests = await fetchQuests(
+		const result = await fetchQuestsWithMeta(
 			this.host.getRest(),
 			this.host.getStore(),
 			this.log,
 		)
-		return quests.map(quest => {
+		if (result.source === 'rest') {
+			this.restAccessSuspendedUntil = result.accessSuspendedUntil
+			this.restEnrollmentBlockedUntil = result.enrollmentBlockedUntil
+		} else {
+			this.restAccessSuspendedUntil = null
+			this.restEnrollmentBlockedUntil = null
+		}
+		return result.quests.map(quest => {
 			const overlay = this.overlays.get(quest.id)
 			if (!overlay) return quest
 			if (storeReflects(quest.userStatus, overlay)) {
@@ -637,7 +656,7 @@ export class QuestEngine {
 			return
 		}
 
-		const restrictions = this.readRestrictions(now)
+		let restrictions = this.readRestrictions(now)
 		this.suspended = restrictions.suspended
 		this.suspendedUntil = restrictions.suspendedUntil
 		this.enrollmentBlockedUntil = restrictions.enrollmentBlockedUntil
@@ -669,6 +688,19 @@ export class QuestEngine {
 		this.lastScanAt = new Date().toISOString()
 		this.lastKnownQuestCount = quests.length
 		this.lastQuests = quests
+		restrictions = this.readRestrictions(Date.now())
+		this.suspended = restrictions.suspended
+		this.suspendedUntil = restrictions.suspendedUntil
+		this.enrollmentBlockedUntil = restrictions.enrollmentBlockedUntil
+		if (restrictions.suspended) {
+			if (!this.suspendedNotified) {
+				this.suspendedNotified = true
+				this.lastError = `Discord has paused Quests on this account${restrictions.suspendedUntil ? ` until ${restrictions.suspendedUntil.slice(0, 10)}` : ''}.`
+				this.log.warn(this.lastError)
+				this.host.notify(this.lastError, 'critical')
+			}
+			return
+		}
 		this.log.debug(
 			`scan: ${quests.length} quests fetched; paused=${settings.paused}, autoEnroll=${settings.autoEnroll}, autoComplete=${settings.autoComplete}, autoClaim=${settings.autoClaim}, rewardFilter=${settings.rewardFilter}, speedMode=${settings.speedMode}, heartbeats=${settings.experimentalHeartbeats}`,
 		)
