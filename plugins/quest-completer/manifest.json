@@ -4,7 +4,7 @@
 	"name": "Quest Completer",
 	"description": "Automatically enrolls in and completes Discord Quests in the background.",
 	"author": "zane (https://github.com/Abu103 \"GitHub\")",
-	"version": "2.0.0",
+	"version": "3.0.0",
 	"dependencies": {
 		"valenced.api": {
 			"version": ">=1 <2"
@@ -14,6 +14,10 @@
 		}
 	},
 	"dist": {
-		"script": "index.js"
+		"script": "index.js",
+		"android": {
+			"path": "plugin.jar",
+			"class": "dev.zane.questcompleter.DesktopIdentityPlugin"
+		}
 	}
 }
