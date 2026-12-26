@@ -94,6 +94,8 @@ val desktopIdentityPlugin = plugin {
     var status = "unhooked: plugin not started"
     var stopped = false
     val installLock = Any()
+    val pluginDexFinder = dexFinder
+    val pluginLog = log
 
     fun structural(methods: List<Method>): List<Pair<Method, ChainShape>> =
         methods.mapNotNull { method -> chainShapeOf(method)?.let { method to it } }
@@ -104,7 +106,7 @@ val desktopIdentityPlugin = plugin {
                 if (eq) usingEqStrings("User-Agent") else usingStrings("User-Agent")
             }
         }
-        return dexFinder.findValue<List<MethodData>, List<Method>>(
+        return pluginDexFinder.findValue<List<MethodData>, List<Method>>(
             key,
             { methods -> methods.joinToString("\n") { it.descriptor } },
             { encoded ->
@@ -138,7 +140,7 @@ val desktopIdentityPlugin = plugin {
 
     fun tryInstall() {
         if (stopped || hookHandles.isNotEmpty()) return
-        val loader = dexFinder.classLoader
+        val loader = pluginDexFinder.classLoader
         val found = mutableListOf<Pair<Method, ChainShape>>()
         val seen = mutableSetOf<String>()
         fun addAll(list: List<Pair<Method, ChainShape>>) {
@@ -180,7 +182,7 @@ val desktopIdentityPlugin = plugin {
                     }
                 }
             )
-            log.i("$LOG_TAG active: ${method.declaringClass.name}.${method.name}")
+            pluginLog.i("$LOG_TAG active: ${method.declaringClass.name}.${method.name}")
         }
 
         status = if (hookHandles.isNotEmpty()) {
@@ -188,7 +190,7 @@ val desktopIdentityPlugin = plugin {
         } else {
             "unhooked: interceptor not found (dexkit=${dexkitStrings?.size ?: -1}/${dexkitEq?.size ?: -1})"
         }
-        if (hookHandles.isEmpty()) log.w("$LOG_TAG: $status")
+        if (hookHandles.isEmpty()) pluginLog.w("$LOG_TAG: $status")
     }
 
     start {
@@ -196,7 +198,7 @@ val desktopIdentityPlugin = plugin {
             synchronized(installLock) { tryInstall() }
         } catch (t: Throwable) {
             status = "unhooked: ${t.message ?: t.javaClass.simpleName}"
-            log.w("$LOG_TAG unavailable: $status")
+            pluginLog.w("$LOG_TAG unavailable: $status")
         }
 
         registerNativeMethod("${manifest.id}.desktopIdentity") { _ ->
@@ -216,6 +218,6 @@ val desktopIdentityPlugin = plugin {
             hookHandles = mutableListOf()
         }
         status = "unhooked: plugin stopped"
-        log.i("$LOG_TAG stopped")
+        pluginLog.i("$LOG_TAG stopped")
     }
 }
