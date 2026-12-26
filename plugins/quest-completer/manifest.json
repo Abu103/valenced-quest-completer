@@ -4,7 +4,7 @@
 	"name": "Quest Completer",
 	"description": "Automatically enrolls in and completes Discord Quests in the background.",
 	"author": "zane (https://github.com/Abu103 \"GitHub\")",
-	"version": "3.0.0",
+	"version": "3.0.1",
 	"dependencies": {
 		"valenced.api": {
 			"version": ">=1 <2"
