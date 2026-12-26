@@ -16,7 +16,16 @@ import {
 	type QuestDisplayRow,
 } from '../../../shared'
 import {
+	filterCatalogRows,
+	regionSummary,
+	type CatalogQuestRow,
+	type CatalogRegionFilter,
+	type CatalogTaskKind,
+} from '../../../shared/catalog'
+import { loadCatalog } from './catalog'
+import {
 	getEngine,
+	getNativeDesktopStatus,
 	getRuntimeLog,
 	patchSettings,
 	readSettings,
@@ -37,6 +46,58 @@ const {
 } = Design
 
 const QUEST_SHEET_KEY = 'QUEST_COMPLETER_QUEST_ACTIONS'
+const CATALOG_SHEET_KEY = 'QUEST_COMPLETER_CATALOG_ACTIONS'
+
+function unlockInstructions(row: CatalogQuestRow): string {
+	if (!row.region.known)
+		return 'Region not listed. Try a VPN in another country, keep it connected, then tap Run a scan now.'
+	if (row.region.isGlobal)
+		return 'Global quest. If it is active and not in your Quests tab yet, tap Run a scan now.'
+	if (row.region.include.length > 0)
+		return `Connect a VPN to one of: ${row.region.include.join(', ')}. Keep it connected while enrolling and completing, then tap Run a scan now.`
+	if (row.region.exclude.length > 0)
+		return `Unavailable in: ${row.region.exclude.join(', ')}. Connect a VPN outside those countries, then tap Run a scan now.`
+	return 'Region restricted. Connect a VPN in an eligible country, then tap Run a scan now.'
+}
+
+function CatalogQuestSheet({ row }: { row: CatalogQuestRow }) {
+	const close = () => ActionSheetActionCreators.hideActionSheet(CATALOG_SHEET_KEY)
+	const copyId = () => {
+		close()
+		try {
+			const result = Clipboard.setString(row.id)
+			if (result && typeof (result as Promise<unknown>).catch === 'function') {
+				;(result as Promise<unknown>).catch(() => {})
+			}
+			showToast('Quest ID copied.', 'success')
+		} catch {
+			showToast('Could not copy quest ID.', 'critical')
+		}
+	}
+	return (
+		<ActionSheet>
+			<BottomSheetTitleHeader title={row.name} />
+			<TableRowGroup
+				description={`${row.rewardText} • ${row.taskKind} • ${regionSummary(row.region)}`}
+			>
+				<TableRow label="How to unlock" subLabel={unlockInstructions(row)} />
+				<TableRow
+					label="Region caution"
+					subLabel="Changing regions often can be a signal. Keep one VPN region per session and stay connected until the quest is done."
+				/>
+				<TableRow label="Copy quest ID" onPress={copyId} />
+			</TableRowGroup>
+		</ActionSheet>
+	)
+}
+
+function openCatalogQuestSheet(row: CatalogQuestRow): void {
+	ActionSheetActionCreators.openLazy(
+		Promise.resolve({ default: CatalogQuestSheet }),
+		CATALOG_SHEET_KEY,
+		{ row },
+	)
+}
 
 interface SettingsProps {
 	api: {
@@ -142,10 +203,41 @@ export default function SettingsComponent({ api }: SettingsProps) {
 	const [scanNote, setScanNote] = useState('')
 	const [, setTick] = useState(0)
 	const [, setDiagTick] = useState(0)
+	const [catalogRows, setCatalogRows] = useState<CatalogQuestRow[]>([])
+	const [catalogUpdatedAt, setCatalogUpdatedAt] = useState<number | null>(null)
+	const [catalogError, setCatalogError] = useState<string | null>(null)
+	const [catalogLoading, setCatalogLoading] = useState(false)
+	const [catalogLoaded, setCatalogLoaded] = useState(false)
+	const [regionFilter, setRegionFilter] =
+		useState<CatalogRegionFilter>('all')
+	const [taskFilter, setTaskFilter] = useState<'all' | CatalogTaskKind>('all')
+	const [catalogReward, setCatalogReward] =
+		useState<QuestCompleterSettings['rewardFilter']>('any')
+	const [countryFilter, setCountryFilter] = useState<string | null>(null)
 
 	useEffect(() => {
 		const id = setInterval(() => setTick(value => value + 1), 5_000)
 		return () => clearInterval(id)
+	}, [])
+
+	async function refreshCatalog(force = false) {
+		if (catalogLoading) return
+		setCatalogLoading(true)
+		try {
+			const result = await loadCatalog(force)
+			setCatalogRows(result.rows)
+			setCatalogUpdatedAt(result.updatedAt)
+			setCatalogError(result.error)
+		} catch (error) {
+			setCatalogError(error instanceof Error ? error.message : 'Catalog unavailable')
+		} finally {
+			setCatalogLoaded(true)
+			setCatalogLoading(false)
+		}
+	}
+
+	useEffect(() => {
+		void refreshCatalog(false)
 	}, [])
 
 	const set = (patch: Partial<QuestCompleterSettings>) => {
@@ -204,6 +296,62 @@ export default function SettingsComponent({ api }: SettingsProps) {
 	const status = engine?.getStatus()
 	const log = getRuntimeLog()
 	const logLines = log ? log.getBuffer().slice(-30).reverse() : []
+	const nativeStatus = getNativeDesktopStatus()
+	const countryCodes = Array.from(
+		new Set(
+			catalogRows.flatMap(row => [
+				...(row.region.include ?? []),
+				...(row.region.exclude ?? []),
+			]),
+		),
+	).sort()
+	const labeledCountryCodes = countryCodes.filter(code => code !== '__none__')
+	const filteredCatalogRows = filterCatalogRows(catalogRows, {
+		region: regionFilter,
+		task: taskFilter,
+		reward: catalogReward,
+		country: countryFilter,
+	})
+	const localById = new Map(quests.map(quest => [quest.id, quest]))
+
+	const cycleRegionFilter = () =>
+		setRegionFilter(current =>
+			current === 'all' ? 'global' : current === 'global' ? 'restricted' : 'all',
+		)
+	const cycleTaskFilter = () =>
+		setTaskFilter(current =>
+			current === 'all'
+				? 'video'
+				: current === 'video'
+					? 'play'
+					: current === 'play'
+						? 'activity'
+						: current === 'activity'
+							? 'other'
+							: 'all',
+		)
+	const cycleRewardFilter = () =>
+		setCatalogReward(current =>
+			current === 'any'
+				? 'currency'
+				: current === 'currency'
+					? 'avatar_decoration'
+					: current === 'avatar_decoration'
+						? 'nitro'
+						: current === 'nitro'
+							? 'game_item'
+							: 'any',
+		)
+	const cycleCountryFilter = () => {
+		if (labeledCountryCodes.length === 0) return
+		setCountryFilter(current => {
+			if (!current) return labeledCountryCodes[0]
+			const index = labeledCountryCodes.indexOf(current)
+			return index >= 0 && index + 1 < labeledCountryCodes.length
+				? labeledCountryCodes[index + 1]
+				: null
+		})
+	}
 
 	return (
 		<Page>
@@ -332,9 +480,14 @@ export default function SettingsComponent({ api }: SettingsProps) {
 
 					<TableRowGroup title="Experimental">
 						<TableSwitchRow
-							label="Play and activity heartbeats"
-							subLabel="Off by default. Discord usually refuses play time sent with a phone identity (HTTP 401)."
-							value={settings.experimentalHeartbeats}
+							label="Play and activity heartbeats (desktop identity)"
+							subLabel={
+								nativeStatus.available
+									? 'Off by default. Sends play/activity heartbeats as a Windows desktop client. Mobile activity quests stay phone.'
+									: `Native component unavailable: ${nativeStatus.reason ?? 'not loaded'}. Heartbeats are disabled until the native part is installed.`
+							}
+							disabled={!nativeStatus.available}
+							value={settings.experimentalHeartbeats && nativeStatus.available}
 							onValueChange={(experimentalHeartbeats: boolean) =>
 								set({ experimentalHeartbeats })
 							}
@@ -384,6 +537,14 @@ export default function SettingsComponent({ api }: SettingsProps) {
 							subLabel={formatTime(status?.lastScanAt ?? null)}
 						/>
 						<TableRow
+							label="Desktop identity"
+							subLabel={
+								nativeStatus.available
+									? 'Active (native hook loaded)'
+									: `Unavailable: ${nativeStatus.reason ?? 'native component missing'}`
+							}
+						/>
+						<TableRow
 							label="Run a scan now"
 							subLabel={
 								scanNote || 'Enroll and complete what is eligible right now.'
@@ -424,6 +585,121 @@ export default function SettingsComponent({ api }: SettingsProps) {
 					{questsLoaded && quests.length === 0 && (
 						<Text>
 							No quests found. Check your connection and that you are logged in.
+						</Text>
+					)}
+
+					<TableRowGroup
+						title="All Quests"
+						description="Catalog from discordquest.com. Region-locked quests need a VPN in a listed country, kept connected while enrolling and completing."
+					>
+						<TableRow
+							label="Refresh catalog"
+							subLabel={
+								catalogLoading
+									? 'Loading...'
+									: catalogError
+										? `Catalog unavailable (${catalogError}). Showing previous results.`
+										: `Updated ${
+												catalogUpdatedAt
+													? formatTime(new Date(catalogUpdatedAt).toISOString())
+													: 'never'
+											} • ${catalogRows.length} active or upcoming`
+							}
+							arrow
+							onPress={() => {
+								void refreshCatalog(true)
+							}}
+						/>
+						<TableRow
+							label="Region filter"
+							subLabel={
+								regionFilter === 'all'
+									? 'All quests'
+									: regionFilter === 'global'
+										? 'Global only'
+										: 'Region restricted only'
+							}
+							arrow
+							onPress={cycleRegionFilter}
+						/>
+						<TableRow
+							label="Task filter"
+							subLabel={
+								taskFilter === 'all'
+									? 'All task types'
+									: `${taskFilter} tasks`
+							}
+							arrow
+							onPress={cycleTaskFilter}
+						/>
+						<TableRow
+							label="Reward filter"
+							subLabel={catalogReward === 'any' ? 'Any reward' : catalogReward}
+							arrow
+							onPress={cycleRewardFilter}
+						/>
+						<TableRow
+							label="Country filter"
+							subLabel={
+								countryFilter
+									? `Available in ${countryFilter}`
+									: `Any country (${labeledCountryCodes.length} listed)`
+							}
+							arrow
+							onPress={cycleCountryFilter}
+						/>
+						<TableRow
+							label="Catalog results"
+							subLabel={`${filteredCatalogRows.length} of ${catalogRows.length} shown below`}
+						/>
+					</TableRowGroup>
+
+					{filteredCatalogRows.length > 0 && (
+						<TableRowGroup
+							title="Global Quest Catalog"
+							description="Tap a quest for details. Quests in your Quests tab use the normal actions."
+						>
+							{filteredCatalogRows.map(row => {
+								const local = localById.get(row.id)
+								const suffix = local
+									? local.state === 'claimed'
+										? ' (claimed)'
+										: local.state === 'completed'
+											? ' (ready to claim)'
+											: ' (in your Quests tab)'
+									: row.upcoming
+										? ' (upcoming)'
+										: ' (locked)'
+								return (
+									<TableRow
+										key={row.id}
+										label={`${row.name}${suffix}`}
+										subLabel={`${row.rewardText} • ${row.taskKind} • ${
+											row.expiresAt
+												? `ends ${row.expiresAt.slice(0, 10)}`
+												: 'no end date'
+										} • ${regionSummary(row.region)}`}
+										arrow
+										onPress={() =>
+											local
+												? openQuestActions(local)
+												: openCatalogQuestSheet(row)
+										}
+									/>
+								)
+							})}
+						</TableRowGroup>
+					)}
+					{catalogLoaded &&
+						!catalogLoading &&
+						catalogRows.length > 0 &&
+						filteredCatalogRows.length === 0 && (
+							<Text>No catalog quests match these filters.</Text>
+						)}
+					{catalogLoaded && catalogRows.length === 0 && catalogError && (
+						<Text>
+							Catalog unavailable: {catalogError}. Automation still works with
+							your own Quests tab.
 						</Text>
 					)}
 

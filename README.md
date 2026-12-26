@@ -1,143 +1,111 @@
 # Quest Completer for Valenced (Android)
 
-A Valenced plugin that auto-enrolls in and auto-completes Discord Quests in the background. First target: Valenced on Android. The core engine in `shared/` is platform-neutral so desktop clients (Vencord / Equicord / Vesktop) can reuse it with a thin adapter.
+A Valenced plugin that auto-enrolls in and auto-completes Discord Quests in the background, shows the global quest catalog with guided VPN unlock for region-locked quests, and supports desktop-identity play/activity heartbeats with a native Kotlin companion. First target: Valenced on Android.
 
-> **Not in the official Valenced community repository.** Valenced's own docs say plugins that automate user actions are not allowed in the official repo. This is a sideload / self-hosted plugin. Discord has been enforcing against quest automation since April 2026 with Quest Access suspensions and Account Standing violations. The plugin stops when it sees a suspension on the account, and automation is opt-in, but use it at your own risk.
+> **Not in the official Valenced community repository.** Valenced's docs disallow automation plugins in the official repo. This is sideload / self-hosted. Discord has been enforcing against quest automation since April 2026 with Quest Access suspensions and Account Standing violations. The plugin stops when it sees a suspension, and aggressive features are off by default. Use at your own risk.
 
 ## Install on Valenced (Android)
 
-### From this repository (recommended)
+1. Settings > Valenced > Plugins > gear next to Plugins > **Add a repository**:
+   `https://abu103.github.io/valenced-quest-completer`
+2. Browse Plugins > install **Quest Completer** > enable it.
+3. Open its settings to configure. Defaults: auto enroll on, auto complete on, auto claim off, play/activity heartbeats off.
 
-1. In Discord with Valenced loaded, open **Settings > Valenced > Plugins**.
-2. Tap the settings gear next to the Plugins header.
-3. **Add a repository** and paste:
+Sideload ZIP (after release):
+`https://abu103.github.io/valenced-quest-completer/pool/dev.zane.questcompleter@3.0.0.zip`
 
-   ```
-   https://abu103.github.io/valenced-quest-completer
-   ```
+Plugin id: `dev.zane.questcompleter`. The native Android component is required for play/activity heartbeats; without it the plugin runs video quests and shows "Desktop identity: Unavailable".
 
-4. Go back to **Browse Plugins**, install **Quest Completer**, then enable it.
-5. Open the plugin's settings to choose options. Defaults: auto enroll on, auto complete on, auto claim off, play/activity heartbeats off.
+## Features (3.0.0)
 
-### Sideload the ZIP
+**Quest automation**
+- Auto enroll (one at a time) and auto complete video quests at Discord's pace (1x from resume, fractional timestamps, foreground only, `completed_at` confirmation).
+- Optional auto claim (off by default); claim failures back off 10 min and stay available manually.
+- Play/activity heartbeats (`PLAY_ON_DESKTOP`, `PLAY_ON_DESKTOP_V2`, `PLAY_ACTIVITY`) with desktop identity; mobile activity quests (feature flag 36) use the phone identity. Off by default.
+- Honors `isQuestAccessSuspended`, `questAccessSuspendedUntil`, `questEnrollmentBlockedUntil` from QuestStore and REST fallback.
+- Enrollment and claim use the quest record's own `trafficMetadataSealed` (IP-bound), with QuestDataUtils ad metadata when present; claim retries with `{}` on HTTP 400.
+- Flux store sync (`QUESTS_ENROLL_SUCCESS`, `QUESTS_USER_STATUS_UPDATE`, `QUESTS_SEND_HEARTBEAT_SUCCESS`) plus local overlay so stale store data cannot re-enroll or re-run a quest.
 
-Download the ZIP from the repository pool and install it from **Plugins > gear > Advanced > Install from file**:
+**Global quest catalog + guided VPN**
+- Fetches `api.discordquest.com/api/quests` and `/api/regions` (cached 12 h, active/upcoming only) and lists every active quest with reward, task type, expiry, region flags and age gate.
+- Filters cycle by region (all/global/restricted), task, reward and country.
+- Region-locked quests show "How to unlock": connect a VPN to a listed country, keep it connected while enrolling and completing, then tap Run a scan now. No automatic VPN switching, no proxy credentials.
+- Quests already in your Quests tab use the normal actions (enroll, complete, claim, ignore).
 
-```
-https://abu103.github.io/valenced-quest-completer/pool/dev.zane.questcompleter@2.0.0.zip
-```
+**Native desktop identity**
+- Kotlin component hooks Discord's native `User-Agent` interceptor: requests already carrying the Windows desktop UA pass untouched; every other request keeps the Android identity.
+- JS sends Windows `X-Super-Properties`, `User-Agent`, `sec-ch-ua`, `Accept-Language`, `Origin`/`Referer` (POST) on play/activity heartbeats and `/applications/public` lookup.
+- Native status shown in settings; missing hook disables heartbeats and leaves video working.
 
-Sideloaded plugins do not receive repository updates. The plugin id is `dev.zane.questcompleter`.
+**Out of scope in 3.0**: stream/Go Live quests, achievements, console-only tasks, captcha solving, Vesktop/Vencord port.
 
-## Features (2.0.0)
+## Badge Completer (standalone plugin)
 
-**Automation**
+Separate Valenced plugin in the same repository: id `dev.zane.badgecompleter`, version `1.0.0`, JS + native Kotlin component.
 
-- Auto enroll eligible quests, one at a time, soonest expiring first, using the phone enrollment body (`location: 12`) with Discord's own `QuestDataUtils` ad-decision and sealed metadata when the module is present.
-- Auto complete video quests (`WATCH_VIDEO_ON_MOBILE`, `WATCH_VIDEO`) the way Discord's own player does: progress runs 1x from where this run resumed, never ahead of elapsed time since enrollment + 10 s leeway, reports go out every 6 to 8 s of played time (or larger steps), timestamps are fractional, and only while the app is in the foreground. `completed_at` in the reply confirms success; reaching the target alone does not.
-- Optional auto claim rewards (off by default, same as Questify and Venus). A failed claim backs off for 10 minutes and stays available as a manual "Claim reward now" action instead of spamming the endpoint.
-- Experimental play/activity heartbeats (`PLAY_ON_DESKTOP`, `PLAY_ON_DESKTOP_V2`, `PLAY_ACTIVITY`) with the request body Venus uses. Off by default because Discord normally refuses phone-identity play time with HTTP 401; a plugin cannot rewrite the client identity the way Venus's native patch does.
-- Stream quests and achievements are skipped (they need a real Go Live / activity backend).
+- Game Variety: rotates unplayed detectable games from `/games/detectable` (fallback list embedded), sends `launch_game` + initial `running_game_heartbeat` events to `/science`, rotates every N minutes until the target (max 100).
+- Game Time: keeps 1 to 5 games running with 5-minute `running_game_heartbeat` events and 30-minute `POST /activities` play time (1x wall clock; duration clamped to 35 minutes per report), plus `LOCAL_ACTIVITY_UPDATE` presence with real game art.
+- Ledger in `ledger.json` records played games and estimated seconds; analytics token is kept in memory only.
+- HypeSquad: instant official `POST /hypesquad/online` for Bravery (1), Brilliance (2), Balance (3).
+- Requirements: Data personalization ON, Activity sharing ON, status not Invisible, NoTrack badge tracking allowed; badges sync 12 to 72 hours later.
+- Not included in v1: Streaming badge (needs real Go Live + viewer), synthetic "add hours" backfill.
 
-**Account safety and pacing**
+Install from the same repository URL; enable **Badge Completer** separately. It is off by default and requires the native component.
 
-- Honours account restrictions from `QuestStore`: `isQuestAccessSuspended`, `questAccessSuspendedUntil`, `questEnrollmentBlockedUntil`. The engine idles while suspended and shows the date in settings.
-- Global **Pause automation** switch.
-- Error handling per endpoint: 5xx and network errors retry with short exponential backoff; 429 honours `Retry-After` (returned to the engine as a quest or enrollment backoff when long); 4xx refusals back the quest off for hours instead of hammering.
-- Server replies are mirrored into Discord's Flux store (`QUESTS_ENROLL_SUCCESS`, `QUESTS_USER_STATUS_UPDATE`, `QUESTS_SEND_HEARTBEAT_SUCCESS`) and overlaid locally so a stale QuestStore cannot cause duplicate enrollments or repeated runs.
-- A quest-related Flux event triggers a throttled scan, and a quick follow-up scan runs after each enrollment or completion, so new quests do not wait a full poll interval.
-- The adapter asks Discord's own `fetchCurrentQuests` to refresh the quest list (throttled) when available.
-
-**Filters and per-quest actions**
-
-- Reward filter: any, Orbs / shop currency, avatar decoration, Nitro, in-game item.
-- Ignore list saved in plugin storage.
-- Tap a quest in settings for actions: **Enroll now**, **Complete now**, **Claim reward now**, **Ignore / Stop ignoring**.
-- Quest list shows state (not enrolled, enrolled with progress, completed, claimed, ignored, expired, unsupported), reward label, and expiry.
-
-**Diagnostics**
-
-- Status view: tracked quests, enrolled, ready to claim, finished this session, running quest, last scan time, last error.
-- Debug mode with in-memory ring buffer (last 200 lines), **Copy diagnostics** to clipboard, **Clear log buffer**, **Refresh diagnostics**.
-- Toasts for completion, claims, and errors (completion toasts can be switched off).
-
-## Settings
+## Settings overview
 
 | Setting | Default | Notes |
 | --- | --- | --- |
-| Pause automation | off | Idles the engine; a running quest stops at its next check |
-| Auto enroll | on | One enrollment at a time; backoff on failure |
-| Auto complete | on | One quest runs at a time |
-| Auto claim rewards | off | Claim failures back off 10 min; manual claim always available |
-| Completion toasts | on | Finished and ready-to-claim notices |
+| Pause automation | off | Idles the engine; running quest stops at next check |
+| Auto enroll / Auto complete | on | One at a time |
+| Auto claim rewards | off | Manual claim always available |
 | Reward filter | any | any / currency (Orbs) / avatar decoration / Nitro / in-game item |
-| Video report pacing | balanced | `realtime` (6-8 s steps), `balanced` (12-18 s), `fast` (25-35 s); wall-clock time is the same |
-| Play / activity heartbeats | off | Experimental, usually refused with 401 from a phone |
-| Debug mode | off | Verbose logs plus diagnostics on the settings page |
-
-## How it works on Valenced
-
-- **Discord HTTP**: found with `getModules(withProps('HTTP'))` and used as the client's own authenticated HTTP module with relative URLs (`/quests/@me`, `/quests/{id}/enroll`, `/quests/{id}/video-progress`, `/quests/{id}/heartbeat`, `/quests/{id}/claim-reward`). Falls back to `GET /quests/user` and `POST /quests/{id}/claim`.
-- **Quest list**: read from Flux `QuestStore` first (through `getStore('QuestStore')`), REST as fallback, with local overlays for edits not yet in the store.
-- **Store sync**: `Dispatcher` from `@valenced/discord/common/flux`, `questUserStatusFromServer` and `fetchCurrentQuests` looked up defensively by prop name; every lookup degrades gracefully when a Discord build moves it.
-- **Enrollment metadata**: `getAdDecisionData`, `getAdMetadataSealed`, `getAdTrafficMetadataSealed` looked up from the module that exposes `getAdDecisionData`; falls back to null sealed fields.
-- **Foreground check**: React Native `AppState.currentState`; unknown is treated as active.
-- **Storage**: Valenced `jsonStorage` (`storage.json` in the plugin data directory).
-- **UI**: Valenced `Design` components (`TableRowGroup`, `TableSwitchRow`, `TableRadioGroup`, `TableRow`, `ActionSheet`), `Page`, and `ToastActionCreators` for notices.
-
-Protocol and pacing are adapted from [KornolQuest Mobile](https://github.com/Talya1412/KornolQuest) by Talya (itself a port of Equicord's Questify by Etorix and contributors), cross-checked against [Venus Patches](https://github.com/VenusIsJaded/Venus-Patches)' quest completer and [Orion](https://github.com/nyxxbit/discord-quest-completer)'s public docs. GPL-3.0-or-later.
+| Video report pacing | balanced | realtime 6-8 s, balanced 12-18 s, fast 25-35 s; wall-clock is the same |
+| Play and activity heartbeats (desktop identity) | off | Needs native component |
+| Debug mode | off | Verbose logs and diagnostics |
 
 ## Build from source
 
-Requirements: Node.js >= 22.18 and Bun (or npm).
+JS only (works on any machine with Node >= 22.18 / Bun):
 
 ```powershell
 cd D:\v-coded\design\valenced-quest-completer
 bun install --ignore-scripts
-# If bun skipped @valenced/plugin-cli's prepare script (git dependencies do not
-# get their dev dependencies installed), compile it once:
+# once, if bun skipped the CLI prepare script:
 cd node_modules\@valenced\plugin-cli; ..\..\.bin\tsc -p tsconfig.json; cd ..\..\..
-bun run build quest-completer
-bun run typecheck
 bun test
+bun run typecheck
+bun run build quest-completer
 node scripts\smoke.mjs
-bun run package
+node scripts\smoke-badge.mjs
 ```
 
-`bun run build quest-completer` writes `plugins/quest-completer/build/js/index.js`. `bun run package` creates `dist/pool/dev.zane.questcompleter@<version>.zip` containing `manifest.json` and `index.js`.
+`node scripts\package.mjs` skips native plugins until `plugin.jar` exists; use Gradle/CI to create installable ZIPs.
 
-Regenerate the repository index after packaging:
+Native packaging (needs JDK 25, Android SDK build-tools + platform 36, and GitHub Packages `read:packages` for `app.valenced:core` + `app.valenced:api`):
 
-```powershell
-node node_modules\@valenced\plugin-cli\bin\valenced-plugin.js generate-index --dist dist\pool --base-url https://abu103.github.io/valenced-quest-completer/pool --out dist\repo\index.json
+```bash
+./gradlew packageAllPlugins
 ```
 
-To test locally against a device on the same network, run `bun run serve` (or `valenced-plugin serve --base-url http://127.0.0.1:8080`) and add the served URL in Valenced. For USB loopback: `adb reverse tcp:8080 tcp:8080`.
+GitHub Actions workflow `.github/workflows/native-build.yml` runs this manually; add repository secret `READ_PACKAGES_TOKEN` (classic PAT with `read:packages`). Do not run heavy Android builds on the laptop.
 
-## Project layout
+## Device verification checklist (native features)
 
-```
-plugins/quest-completer/
-  manifest.json      Valenced manifest (id dev.zane.questcompleter)
-  js/index.tsx       plugin entry: jsonStorage, lifecycle, SettingsComponent
-  js/runtime.ts      Valenced adapter: HTTP module, QuestStore, store sync, toasts, logging
-  js/settings.tsx    settings screen, status, quest list, action sheet, diagnostics
-shared/
-  types.ts           quest model, settings, REST and store interfaces, status types
-  settings.ts        defaults, normalization, video pacing
-  quests.ts          quest normalization, rewards, retry-aware REST protocol
-  engine.ts          automation engine (platform-neutral)
-  log.ts             debug logger with in-memory ring buffer
-tests/
-  shared.test.ts     Bun tests for protocol, filters, restrictions, engine flows
-scripts/
-  package.mjs        builds the installable plugin ZIP
-  smoke.mjs          headless load/start/stop check of the built bundle
-```
+1. Build via CI/Gradle, install the ZIP on Valenced Android, enable Quest Completer, open settings.
+2. Confirm **Desktop identity: Active (native hook loaded)**. Check logcat if it says unavailable; the native plugin logs the interceptor class and method.
+3. Enable play/activity heartbeats for a test `PLAY_ON_DESKTOP` quest you have accepted. First heartbeat should return credited progress instead of HTTP 401.
+4. Claim a completed quest with the new claim body; if it returns 400 the plugin retries `{}`.
+5. Test guided VPN: connect a VPN to a country listed for a locked quest, keep it connected, tap Run a scan now, confirm the quest appears in the Quests tab and can be enrolled.
 
-## Status and limits
+Only claim native features work after step 2 and 3 pass on device.
 
-- Verified locally: 26 Bun tests passing, `tsc` typecheck clean, Valenced CLI bundle build, and headless bundle load/start/stop against stub globals.
-- Not yet verified on a real phone running Valenced: the Discord module lookups (`HTTP`, `QuestStore`, `fetchCurrentQuests`, `questUserStatusFromServer`, `QuestDataUtils`) and live quest requests need one run on device. Each lookup fails soft: missing `QuestDataUtils` falls back to null sealed fields; missing `QuestStore` falls back to REST listing; missing `HTTP` idles the engine.
-- Not included: captcha solving (claim failures stay manual), achievement quests, stream quests, and native desktop-identity spoofing for play/activity heartbeats (would require a Valenced Kotlin native plugin, like Venus's Morphe patch).
-- Desktop clients (Vesktop / Vencord / Equicord) are the next adapter: same `shared/` engine, wired to `@webpack/common` (`RestAPI`, `QuestStore`) and Vencord settings. Not included yet.
+## Research and design
+
+- `docs/research-2026-12-26-regions-play-badges.md`
+- `docs/superpowers/specs/2026-12-26-valenced-quests-v3-native-badges-design.md`
+- `docs/superpowers/plans/2026-12-26-quest-completer-v3-regions-and-desktop-identity.md`
+
+## Credits and license
+
+GPL-3.0-or-later. Protocol knowledge adapted from KornolQuest Mobile / Questify (Talya, Etorix and contributors), Venus Patches, Orion public docs, and the discordquest.com public catalog.

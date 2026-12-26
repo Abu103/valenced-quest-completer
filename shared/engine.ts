@@ -20,12 +20,14 @@
 
 import { DebugLog } from './log'
 import {
+	buildClaimPayload,
+	buildEnrollPayload,
 	claimQuest,
 	chooseTask,
-	defaultEnrollPayload,
 	enrollQuest,
-	fetchQuests,
+	fetchQuestsWithMeta,
 	isExpired,
+	isMobileActivityQuest,
 	questProgress,
 	reportVideoProgress,
 	resolveExecutablePath,
@@ -49,6 +51,7 @@ import type {
 	QuestUserStatus,
 	RestClient,
 	ServerStatusKind,
+	TaskChoice,
 	VideoTaskChoice,
 } from './types'
 
@@ -73,6 +76,7 @@ interface RunningQuest {
 	choice: VideoTaskChoice | HeartbeatTaskChoice
 	beatingAsDesktopTask: boolean
 	terminated: boolean
+	rest: RestClient | null
 }
 
 interface Restrictions {
@@ -132,6 +136,8 @@ export class QuestEngine {
 	private lastScanAt: string | null = null
 	private lastError: string | null = null
 	private lastQuests: Quest[] = []
+	private restAccessSuspendedUntil: string | null = null
+	private restEnrollmentBlockedUntil: string | null = null
 	private suspended = false
 	private suspendedUntil: string | null = null
 	private enrollmentBlockedUntil: string | null = null
@@ -156,6 +162,17 @@ export class QuestEngine {
 
 	private isPaused(): boolean {
 		return this.host.getSettings().paused === true
+	}
+
+	private taskFor(
+		quest: Quest,
+		settings: QuestCompleterSettings,
+	): TaskChoice {
+		const desktopAvailable = !!this.host.getDesktopRest?.()
+		const heartbeatAllowed =
+			settings.experimentalHeartbeats &&
+			(desktopAvailable || isMobileActivityQuest(quest))
+		return chooseTask(quest, heartbeatAllowed)
 	}
 
 	private sleep(ms: number): Promise<void> {
@@ -198,39 +215,56 @@ export class QuestEngine {
 	}
 
 	private readRestrictions(now: number): Restrictions {
-		const suspendedUntilRaw =
+		const storeSuspendedRaw =
 			this.flag('questAccessSuspendedUntil') ??
 			this.flag('questAccessSuspendedUntilDate')
-		const suspendedUntilMs = this.parseTime(suspendedUntilRaw)
+		const storeSuspendedMs = this.parseTime(storeSuspendedRaw)
+		const restSuspendedMs = this.parseTime(this.restAccessSuspendedUntil)
+		const suspendedUntilMs = Math.max(
+			Number.isFinite(storeSuspendedMs) ? storeSuspendedMs : 0,
+			Number.isFinite(restSuspendedMs) ? restSuspendedMs : 0,
+		)
 		const suspended =
 			this.flag('isQuestAccessSuspended') === true ||
-			(Number.isFinite(suspendedUntilMs) && suspendedUntilMs > now)
-		const blockedRaw =
-			this.flag('questEnrollmentBlockedUntil') ??
-			this.flag('enrollmentBlockedUntil') ??
-			this.enrollmentBlockedUntil
-		const blockedMs = Math.max(
-			Number.isFinite(this.parseTime(blockedRaw)) ? this.parseTime(blockedRaw) : 0,
+			(suspendedUntilMs > now)
+		const blockedRaw = Math.max(
+			Number.isFinite(this.parseTime(this.flag('questEnrollmentBlockedUntil')))
+				? this.parseTime(this.flag('questEnrollmentBlockedUntil'))
+				: 0,
+			Number.isFinite(this.parseTime(this.flag('enrollmentBlockedUntil')))
+				? this.parseTime(this.flag('enrollmentBlockedUntil'))
+				: 0,
+			Number.isFinite(this.parseTime(this.restEnrollmentBlockedUntil))
+				? this.parseTime(this.restEnrollmentBlockedUntil)
+				: 0,
 			this.localEnrollBlockedUntil,
 		)
 		return {
 			suspended,
-			suspendedUntil: Number.isFinite(suspendedUntilMs)
-				? new Date(suspendedUntilMs).toISOString()
-				: null,
+			suspendedUntil:
+				suspendedUntilMs > 0
+					? new Date(suspendedUntilMs).toISOString()
+					: null,
 			enrollmentBlockedUntil:
-				blockedMs > now ? new Date(blockedMs).toISOString() : null,
-			blockedUntilMs: blockedMs,
+				blockedRaw > now ? new Date(blockedRaw).toISOString() : null,
+			blockedUntilMs: blockedRaw,
 		}
 	}
 
 	private async loadQuests(): Promise<Quest[]> {
-		const quests = await fetchQuests(
+		const result = await fetchQuestsWithMeta(
 			this.host.getRest(),
 			this.host.getStore(),
 			this.log,
 		)
-		return quests.map(quest => {
+		if (result.source === 'rest') {
+			this.restAccessSuspendedUntil = result.accessSuspendedUntil
+			this.restEnrollmentBlockedUntil = result.enrollmentBlockedUntil
+		} else {
+			this.restAccessSuspendedUntil = null
+			this.restEnrollmentBlockedUntil = null
+		}
+		return result.quests.map(quest => {
 			const overlay = this.overlays.get(quest.id)
 			if (!overlay) return quest
 			if (storeReflects(quest.userStatus, overlay)) {
@@ -380,15 +414,23 @@ export class QuestEngine {
 		entry: RunningQuest,
 	): Promise<boolean> {
 		const { taskType, target, applicationId } = choice
+		const rest = isMobileActivityQuest(quest)
+			? this.host.getRest()
+			: this.host.getDesktopRest?.() ?? null
+		if (!rest) {
+			this.skipUntil.set(quest.id, Date.now() + REFUSED_BACKOFF_MS)
+			this.lastError = 'Desktop identity unavailable'
+			this.log.warn(
+				`Desktop identity unavailable; skipping heartbeat quest ${quest.id}.`,
+			)
+			return false
+		}
+		entry.rest = rest
 		if (!this.executableByQuest.has(quest.id)) {
 			this.executableByQuest.set(
 				quest.id,
 				choice.kind === 'play'
-					? await resolveExecutablePath(
-							this.host.getRest(),
-							applicationId,
-							this.log,
-						)
+					? await resolveExecutablePath(rest, applicationId, this.log)
 					: null,
 			)
 		}
@@ -401,13 +443,13 @@ export class QuestEngine {
 			if (this.isPaused()) {
 				if (!entry.terminated) {
 					entry.terminated = true
-					await this.sendTerminalBeat(quest.id, choice)
+					await this.sendTerminalBeat(quest.id, choice, rest)
 				}
 				return false
 			}
 			const sentAt = Date.now()
 			const reply = await sendHeartbeat(
-				this.host.getRest(),
+				rest,
 				quest.id,
 				applicationId,
 				executablePath,
@@ -468,10 +510,11 @@ export class QuestEngine {
 	private async sendTerminalBeat(
 		questId: string,
 		choice: HeartbeatTaskChoice,
+		rest?: RestClient | null,
 	): Promise<void> {
 		try {
 			await sendHeartbeat(
-				this.host.getRest(),
+				rest ?? this.host.getRest(),
 				questId,
 				choice.applicationId,
 				this.executableByQuest.get(questId) ?? null,
@@ -494,7 +537,7 @@ export class QuestEngine {
 		try {
 			let payload: Record<string, unknown> | undefined
 			try {
-				payload = this.host.getEnrollPayload?.(quest.id)
+				payload = this.host.getEnrollPayload?.(quest.id, quest)
 			} catch (error) {
 				this.log.debug('getEnrollPayload threw', error)
 			}
@@ -502,7 +545,7 @@ export class QuestEngine {
 				this.host.getRest(),
 				quest.id,
 				this.log,
-				payload ?? defaultEnrollPayload(),
+				buildEnrollPayload(quest, payload),
 			)
 			if (result.ok) {
 				const status = this.recordServerStatus('enroll', quest.id, result.body)
@@ -543,10 +586,17 @@ export class QuestEngine {
 		if (!manual && (this.claimBlockedUntil.get(quest.id) ?? 0) > now) {
 			return false
 		}
+		let hostClaim: Record<string, unknown> | undefined
+		try {
+			hostClaim = this.host.getClaimPayload?.(quest.id, quest)
+		} catch (error) {
+			this.log.debug('getClaimPayload threw', error)
+		}
 		const result = await claimQuest(
 			this.host.getRest(),
 			quest.id,
 			this.log,
+			buildClaimPayload(quest, hostClaim),
 		)
 		if (result.ok) {
 			this.claimBlockedUntil.delete(quest.id)
@@ -606,7 +656,7 @@ export class QuestEngine {
 			return
 		}
 
-		const restrictions = this.readRestrictions(now)
+		let restrictions = this.readRestrictions(now)
 		this.suspended = restrictions.suspended
 		this.suspendedUntil = restrictions.suspendedUntil
 		this.enrollmentBlockedUntil = restrictions.enrollmentBlockedUntil
@@ -622,7 +672,7 @@ export class QuestEngine {
 		this.suspendedNotified = false
 
 		try {
-			this.host.refreshQuests?.()
+			this.host.refreshQuests?.(false)
 		} catch (error) {
 			this.log.debug('refreshQuests threw', error)
 		}
@@ -638,6 +688,19 @@ export class QuestEngine {
 		this.lastScanAt = new Date().toISOString()
 		this.lastKnownQuestCount = quests.length
 		this.lastQuests = quests
+		restrictions = this.readRestrictions(Date.now())
+		this.suspended = restrictions.suspended
+		this.suspendedUntil = restrictions.suspendedUntil
+		this.enrollmentBlockedUntil = restrictions.enrollmentBlockedUntil
+		if (restrictions.suspended) {
+			if (!this.suspendedNotified) {
+				this.suspendedNotified = true
+				this.lastError = `Discord has paused Quests on this account${restrictions.suspendedUntil ? ` until ${restrictions.suspendedUntil.slice(0, 10)}` : ''}.`
+				this.log.warn(this.lastError)
+				this.host.notify(this.lastError, 'critical')
+			}
+			return
+		}
 		this.log.debug(
 			`scan: ${quests.length} quests fetched; paused=${settings.paused}, autoEnroll=${settings.autoEnroll}, autoComplete=${settings.autoComplete}, autoClaim=${settings.autoClaim}, rewardFilter=${settings.rewardFilter}, speedMode=${settings.speedMode}, heartbeats=${settings.experimentalHeartbeats}`,
 		)
@@ -668,7 +731,7 @@ export class QuestEngine {
 			else if (
 				!quest.userStatus?.enrolledAt &&
 				!quest.userStatus?.completedAt &&
-				chooseTask(quest, settings.experimentalHeartbeats) === null
+				this.taskFor(quest, settings) === null
 			)
 				this.log.debug(
 					`scan: skipping quest ${quest.id} (${quest.name}): no completable task (${Object.keys(quest.tasks).join(',') || 'none'})`,
@@ -723,7 +786,7 @@ export class QuestEngine {
 				q =>
 					!q.userStatus?.enrolledAt &&
 					!q.userStatus?.completedAt &&
-					chooseTask(q, settings.experimentalHeartbeats) !== null,
+					this.taskFor(q, settings) !== null,
 			)
 			if (candidate) {
 				this.log.debug(
@@ -764,14 +827,14 @@ export class QuestEngine {
 							q.id === preferred &&
 							q.userStatus?.enrolledAt &&
 							!q.userStatus.completedAt &&
-							chooseTask(q, settings.experimentalHeartbeats) !== null,
+							this.taskFor(q, settings) !== null,
 					)
 				: undefined) ??
 			usable.find(
 				q =>
 					q.userStatus?.enrolledAt &&
 					!q.userStatus.completedAt &&
-					chooseTask(q, settings.experimentalHeartbeats) !== null,
+					this.taskFor(q, settings) !== null,
 			)
 		if (!runnable) {
 			this.log.debug(
@@ -779,7 +842,7 @@ export class QuestEngine {
 			)
 			return
 		}
-		const choice = chooseTask(runnable, settings.experimentalHeartbeats)
+		const choice = this.taskFor(runnable, settings)
 		if (!choice) return
 
 		const entry: RunningQuest = {
@@ -789,6 +852,7 @@ export class QuestEngine {
 			choice,
 			beatingAsDesktopTask: false,
 			terminated: false,
+			rest: null,
 		}
 		this.running = entry
 		this.log.info(
@@ -879,6 +943,7 @@ export class QuestEngine {
 				void this.sendTerminalBeat(
 					entry.questId,
 					choice as HeartbeatTaskChoice,
+					entry.rest,
 				)
 			}
 		}
@@ -895,6 +960,11 @@ export class QuestEngine {
 
 	runScanNow(): void {
 		this.lastEventScanAt = Date.now()
+		try {
+			this.host.refreshQuests?.(true)
+		} catch (error) {
+			this.log.debug('refreshQuests threw', error)
+		}
 		void this.scan(this.generation)
 	}
 
@@ -998,7 +1068,7 @@ export class QuestEngine {
 		const ignored = new Set(settings.ignoredQuestIds)
 		return quests.map(quest => {
 			const status = quest.userStatus
-			const choice = chooseTask(quest, settings.experimentalHeartbeats)
+			const choice = this.taskFor(quest, settings)
 			const expired = isExpired(quest, now)
 			const isIgnored = ignored.has(quest.id)
 			let state: QuestState
@@ -1006,9 +1076,9 @@ export class QuestEngine {
 			else if (status?.completedAt) state = 'completed'
 			else if (isIgnored) state = 'ignored'
 			else if (expired) state = 'expired'
+			else if (!choice) state = 'unsupported'
 			else if (status?.enrolledAt) state = 'enrolled'
-			else if (choice) state = 'not-enrolled'
-			else state = 'unsupported'
+			else state = 'not-enrolled'
 
 			let detail: string
 			switch (state) {

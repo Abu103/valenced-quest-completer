@@ -8,10 +8,13 @@ import {
 	DebugLog,
 	QuestEngine,
 	chooseTask,
+	buildClaimPayload,
+	buildEnrollPayload,
 	claimQuest,
 	defaultEnrollPayload,
 	defaultSettings,
 	enrollQuest,
+	fetchQuestsWithMeta,
 	normalizeQuest,
 	normalizeSettings,
 	questProgress,
@@ -77,9 +80,17 @@ function setup(
 			url: string,
 			body?: unknown,
 		) => RestResponse | Promise<RestResponse>
+		desktopAvailable?: boolean
+		desktopReply?: (
+			method: 'get' | 'post',
+			url: string,
+			body?: unknown,
+		) => RestResponse | Promise<RestResponse>
 	} = {},
 ) {
 	const calls: RecordedCall[] = []
+	const desktopCalls: RecordedCall[] = []
+	const refreshes: Array<boolean | undefined> = []
 	const notes: string[] = []
 	const store: QuestStoreShape = {
 		quests: new Map(quests.map(q => [q.id, q])),
@@ -115,15 +126,53 @@ function setup(
 		pollIntervalSeconds: 3600,
 		...opts.settings,
 	}
+	const desktopRest: RestClient = {
+		get: async options => {
+			desktopCalls.push({ method: 'get', url: options.url })
+			return (
+				(await opts.desktopReply?.('get', options.url)) ?? {
+					ok: true,
+					status: 200,
+					body: [],
+				}
+			)
+		},
+		post: async options => {
+			desktopCalls.push({
+				method: 'post',
+				url: options.url,
+				body: options.body,
+			})
+			return (
+				(await opts.desktopReply?.('post', options.url, options.body)) ?? {
+					ok: true,
+					status: 200,
+					body: {},
+				}
+			)
+		},
+	}
 	const host: EngineHost = {
 		getRest: () => rest,
 		getStore: () => store,
 		getSettings: () => settings,
+		getDesktopRest: () =>
+			opts.desktopAvailable ? desktopRest : null,
+		refreshQuests: force => refreshes.push(force),
 		log: new DebugLog(),
 		notify: message => notes.push(message),
 	}
 	const engine = new QuestEngine(host)
-	return { calls, notes, engine, host, settings, store }
+	return {
+		calls,
+		desktopCalls,
+		refreshes,
+		notes,
+		engine,
+		host,
+		settings,
+		store,
+	}
 }
 
 describe('normalizeQuest', () => {
@@ -224,6 +273,42 @@ describe('normalizeQuest', () => {
 		expect(orbs.reward.categories).toContain('currency')
 		expect(orbs.reward.orbQuantity).toBe(25)
 		expect(rewardLabel(orbs.reward)).toContain('25 Orbs')
+	})
+
+	it('preserves trafficMetadataSealed and features', () => {
+		const quest = normalizeQuest({
+			id: 'q1',
+			config: { features: [15, 36], taskConfigV2: { tasks: {} } },
+			trafficMetadataSealed: 'sealed-abc',
+		})!
+		expect(quest.trafficMetadataSealed).toBe('sealed-abc')
+		expect(quest.features).toEqual([15, 36])
+	})
+
+	it('reads REST fallback gates and excluded ids when the store is empty', async () => {
+		const rest: RestClient = {
+			get: async () => ({
+				ok: true,
+				status: 200,
+				body: {
+					quests: [{ id: 'q2', config: { taskConfigV2: { tasks: {} } } }],
+					excluded_quests: ['ex1', { id: 'ex2' }],
+					quest_access_suspended_until: '2027-01-01T00:00:00Z',
+					quest_enrollment_blocked_until: '2026-12-27T00:00:00Z',
+				},
+			}),
+			post: async () => ({ ok: true, status: 200, body: {} }),
+		}
+		const meta = await fetchQuestsWithMeta(
+			rest,
+			{ quests: new Map() },
+			new DebugLog(),
+		)
+		expect(meta.source).toBe('rest')
+		expect(meta.quests.map(q => q.id)).toEqual(['q2'])
+		expect(meta.excludedQuestIds).toEqual(['ex1', 'ex2'])
+		expect(meta.accessSuspendedUntil).toBe('2027-01-01T00:00:00Z')
+		expect(meta.enrollmentBlockedUntil).toBe('2026-12-27T00:00:00Z')
 	})
 
 	it('rejects entries without an id', () => {
@@ -361,6 +446,50 @@ describe('quest protocol helpers', () => {
 		const result = await enrollQuest(rest, 'q1')
 		expect(result.ok).toBe(true)
 		expect(body).toEqual(defaultEnrollPayload())
+	})
+
+	it('prefers the quest sealed blob over host enrollment payload', () => {
+		const quest = normalizeQuest({
+			id: 'q1',
+			trafficMetadataSealed: 'quest-seal',
+			config: { taskConfigV2: { tasks: {} } },
+		})!
+		const body = buildEnrollPayload(quest, {
+			location: 12,
+			metadata_sealed: 'host-meta',
+			traffic_metadata_sealed: 'host-traffic',
+		})
+		expect(body.location).toBe(12)
+		expect(body.traffic_metadata_sealed).toBe('quest-seal')
+		expect(body.metadata_sealed).toBe('host-meta')
+		expect(
+			buildClaimPayload({ trafficMetadataSealed: 'quest-seal' } as any),
+		).toEqual({
+			platform: 0,
+			location: 12,
+			is_targeted: false,
+			metadata_sealed: null,
+			traffic_metadata_sealed: 'quest-seal',
+		})
+	})
+
+	it('retries claim with an empty body when the extended body gets HTTP 400', async () => {
+		const calls: Array<{ url: string; body: unknown }> = []
+		const rest: RestClient = {
+			get: async () => ({ ok: true, status: 200, body: [] }),
+			post: async options => {
+				calls.push({ url: options.url, body: options.body })
+				if (calls.length === 1)
+					return { ok: false, status: 400, body: {} }
+				return { ok: true, status: 200, body: {} }
+			},
+		}
+		const payload = buildClaimPayload({
+			trafficMetadataSealed: 's',
+		} as any)
+		const result = await claimQuest(rest, 'q1', undefined, payload)
+		expect(result.ok).toBe(true)
+		expect(calls.map(c => c.body)).toEqual([payload, {}])
 	})
 
 	it('claims, falling back to the legacy endpoint on 404', async () => {
@@ -582,6 +711,39 @@ describe('QuestEngine', () => {
 		expect(engine.getStatus().suspendedUntil).toBeTruthy()
 	})
 
+	it('honors REST fallback suspension and enrollment gates when the store is empty', async () => {
+		const future = new Date(Date.now() + 86_400_000).toISOString()
+		const { calls, engine } = setup([], {
+			settings: { autoEnroll: true },
+			reply: (method, url) => {
+				if (method === 'get' && url === '/quests/@me') {
+					return {
+						ok: true,
+						status: 200,
+						body: {
+							quests: [],
+							excluded_quests: ['ex'],
+							quest_access_suspended_until: future,
+							quest_enrollment_blocked_until: future,
+						},
+					}
+				}
+				return { ok: true, status: 200, body: {} }
+			},
+		})
+		engine.start()
+		try {
+			engine.runScanNow()
+			await sleep(100)
+		} finally {
+			engine.stop()
+		}
+		expect(engine.getStatus().suspended).toBe(true)
+		expect(engine.getStatus().suspendedUntil).toBeTruthy()
+		expect(engine.getStatus().enrollmentBlockedUntil).toBeTruthy()
+		expect(calls.some(c => c.method === 'post')).toBe(false)
+	})
+
 	it('does nothing while paused', async () => {
 		const { calls, engine } = setup([rawQuest()], {
 			settings: { paused: true },
@@ -607,5 +769,146 @@ describe('QuestEngine', () => {
 		expect(rows[0].reward).toContain('Avatar decoration')
 		expect(rows[0].canRun).toBe(true)
 		expect(rows[0].canEnroll).toBe(false)
+	})
+
+	it('sends play heartbeats through the desktop rest client', async () => {
+		const raw = rawQuest({
+			id: 'play1',
+			config: {
+				messages: { questName: 'Play a game' },
+				expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+				taskConfigV2: {
+					tasks: {
+						PLAY_ON_DESKTOP: {
+							type: 'PLAY_ON_DESKTOP',
+							target: 60,
+							applications: [{ id: '123456' }],
+						},
+					},
+				},
+			},
+		})
+		const { calls, desktopCalls, engine } = setup([raw], {
+			settings: { experimentalHeartbeats: true, autoComplete: true },
+			desktopAvailable: true,
+			desktopReply: (method, url) => {
+				if (method === 'post' && url.endsWith('/heartbeat')) {
+					return {
+						ok: true,
+						status: 200,
+						body: {
+							progress: { PLAY_ON_DESKTOP: { value: 60 } },
+							completed_at: new Date().toISOString(),
+						},
+					}
+				}
+				return { ok: true, status: 200, body: [] }
+			},
+		})
+		engine.start()
+		try {
+			engine.runScanNow()
+			await sleep(120)
+		} finally {
+			engine.stop()
+		}
+		expect(calls.some(c => c.url.endsWith('/heartbeat'))).toBe(false)
+		const beat = desktopCalls.find(c => c.url.endsWith('/heartbeat'))
+		expect(beat?.method).toBe('post')
+		expect(beat?.body).toEqual({
+			terminal: false,
+			application_id: '123456',
+		})
+	})
+
+	it('uses the phone rest for mobile activity quests', async () => {
+		const raw = rawQuest({
+			id: 'act1',
+			config: {
+				features: [36],
+				messages: { questName: 'Mobile activity' },
+				expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+				taskConfigV2: {
+					tasks: {
+						PLAY_ACTIVITY: {
+							type: 'PLAY_ACTIVITY',
+							target: 60,
+							applications: [{ id: '456' }],
+						},
+					},
+				},
+			},
+		})
+		const { calls, desktopCalls, engine } = setup([raw], {
+			settings: { experimentalHeartbeats: true, autoComplete: true },
+			desktopAvailable: true,
+			reply: (method, url) => {
+				if (method === 'post' && url.endsWith('/heartbeat')) {
+					return {
+						ok: true,
+						status: 200,
+						body: {
+							progress: { PLAY_ACTIVITY: { value: 60 } },
+							completed_at: new Date().toISOString(),
+						},
+					}
+				}
+				return { ok: true, status: 200, body: [] }
+			},
+		})
+		engine.start()
+		try {
+			engine.runScanNow()
+			await sleep(120)
+		} finally {
+			engine.stop()
+		}
+		expect(
+			calls.some(c => c.method === 'post' && c.url.endsWith('/heartbeat')),
+		).toBe(true)
+		expect(desktopCalls.some(c => c.url.endsWith('/heartbeat'))).toBe(false)
+	})
+
+	it('skips heartbeat-only quests when desktop identity is unavailable', async () => {
+		const raw = rawQuest({
+			id: 'play2',
+			config: {
+				expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+				taskConfigV2: {
+					tasks: {
+						PLAY_ON_DESKTOP: {
+							type: 'PLAY_ON_DESKTOP',
+							target: 60,
+							applications: [{ id: '123456' }],
+						},
+					},
+				},
+			},
+		})
+		const { calls, engine } = setup([raw], {
+			settings: { experimentalHeartbeats: true, autoComplete: true },
+			desktopAvailable: false,
+		})
+		engine.start()
+		try {
+			engine.runScanNow()
+			await sleep(80)
+		} finally {
+			engine.stop()
+		}
+		expect(calls.some(c => c.url.endsWith('/heartbeat'))).toBe(false)
+		const rows = await engine.listQuestsForDisplay()
+		expect(rows[0].state).toBe('unsupported')
+	})
+
+	it('runScanNow forces a quest list refresh', () => {
+		const { engine, refreshes } = setup([])
+		engine.start()
+		try {
+			engine.runScanNow()
+		} finally {
+			engine.stop()
+		}
+		expect(refreshes).toContain(true)
 	})
 })

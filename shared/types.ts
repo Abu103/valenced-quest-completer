@@ -47,8 +47,20 @@ export interface Quest {
 	tasks: Record<string, QuestTask | undefined>
 	userStatus: QuestUserStatus | null
 	reward: QuestReward
+	/** Server-sealed attribution blob delivered with the quest list. */
+	trafficMetadataSealed: string | null
+	/** Config feature flags, e.g. 36 = MOBILE_ACTIVITY_QUEST. */
+	features: number[]
 	/** The untouched object, for debugging and forward compatibility. */
 	raw: any
+}
+
+export interface RestQuestList {
+	quests: Quest[]
+	excludedQuestIds: string[]
+	accessSuspendedUntil: string | null
+	enrollmentBlockedUntil: string | null
+	source: 'store' | 'rest'
 }
 
 export type SpeedMode = 'realtime' | 'balanced' | 'fast'
@@ -135,11 +147,13 @@ export interface RestClient {
 		url: string
 		query?: Record<string, unknown>
 		retries?: number
+		headers?: Record<string, string>
 	}): Promise<RestResponse>
 	post(options: {
 		url: string
 		body?: unknown
 		retries?: number
+		headers?: Record<string, string>
 	}): Promise<RestResponse>
 }
 
@@ -170,7 +184,15 @@ export interface EngineHost {
 	log: EngineLog
 	notify(message: string, tone?: 'default' | 'success' | 'critical'): void
 	/** Optional desktop-metadata enrollment body (Valenced adapter). */
-	getEnrollPayload?(questId: string): Record<string, unknown>
+	getEnrollPayload?(
+		questId: string,
+		quest?: Quest,
+	): Record<string, unknown> | undefined
+	/** Optional host claim metadata; the quest sealed blob is applied by the engine. */
+	getClaimPayload?(
+		questId: string,
+		quest?: Quest,
+	): Record<string, unknown> | undefined
 	/**
 	 * Optional client sync: mirror a server reply into Discord's stores and
 	 * return the normalized user status to overlay until the store catches
@@ -182,7 +204,9 @@ export interface EngineHost {
 		body: any,
 	): QuestUserStatus | null
 	/** Optional: ask the client to refetch its quest list. */
-	refreshQuests?(): void
+	refreshQuests?(force?: boolean): void
+	/** Optional desktop-identity REST client for play/activity heartbeats. */
+	getDesktopRest?(): RestClient | null
 	/** Optional: whether the app is in the foreground. undefined = unknown. */
 	isAppActive?(): boolean | undefined
 }

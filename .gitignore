@@ -1,5 +1,8 @@
 node_modules/
 bun.lock
 plugins/*/build/
+build/
+.gradle/
+local.properties
 dist/
 *.tsbuildinfo
