@@ -1,7 +1,12 @@
-name: Native plugin build
+name: Native plugin build and publish
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   android:
@@ -58,3 +63,27 @@ jobs:
         with:
           name: valenced-plugin-zips
           path: build/dist/*.zip
+      - name: Checkout gh-pages repository
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: gh-pages-publish
+          fetch-depth: 0
+      - name: Publish zips and repository index to gh-pages
+        run: |
+          mkdir -p gh-pages-publish/pool
+          cp build/dist/*.zip gh-pages-publish/pool/
+          node node_modules/@valenced/plugin-cli/bin/valenced-plugin.js generate-index \
+            --dist gh-pages-publish/pool \
+            --base-url https://abu103.github.io/valenced-quest-completer/pool \
+            --out gh-pages-publish/index.json
+          cd gh-pages-publish
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.json pool
+          if git diff --cached --quiet; then
+            echo "No repository changes to publish"
+          else
+            git commit -m "publish: plugin artifacts from run ${GITHUB_RUN_ID}"
+            git push origin gh-pages
+          fi
