@@ -1,0 +1,23 @@
+{
+	"format": 1,
+	"id": "dev.zane.badgecompleter",
+	"name": "Badge Completer",
+	"description": "Farms Discord Game Time and Game Variety badges with desktop-identity activity reports, plus instant HypeSquad.",
+	"author": "zane (https://github.com/Abu103 \"GitHub\")",
+	"version": "1.0.0",
+	"dependencies": {
+		"valenced.api": {
+			"version": ">=1 <2"
+		},
+		"discord": {
+			"version": "*"
+		}
+	},
+	"dist": {
+		"script": "index.js",
+		"android": {
+			"path": "plugin.jar",
+			"class": "dev.zane.badgecompleter.DesktopIdentityPlugin"
+		}
+	}
+}

@@ -7,7 +7,7 @@
 		"package": "node scripts/package.mjs",
 		"build:zip": "valenced-plugin build quest-completer && node scripts/package.mjs",
 		"test": "bun test",
-		"typecheck": "tsc -b plugins/quest-completer/tsconfig.json",
+		"typecheck": "tsc -b plugins/quest-completer/tsconfig.json plugins/badge-completer/tsconfig.json",
 		"generate-index": "valenced-plugin generate-index",
 		"serve": "valenced-plugin serve",
 		"lint": "biome check shared plugins scripts tests"
