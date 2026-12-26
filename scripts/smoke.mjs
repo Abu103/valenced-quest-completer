@@ -31,7 +31,7 @@ const design = new Proxy(
 const noop = () => {}
 const unsubscribe = () => noop
 
-const sandbox = {
+	const sandbox = {
 	globalThis: null,
 	plugin: options => options,
 	valenced: {
@@ -42,13 +42,28 @@ const sandbox = {
 				useMemo: fn => fn(),
 				useCallback: fn => fn,
 			},
-			ReactNative: { ScrollView: componentStub },
+			ReactNative: {
+				ScrollView: componentStub,
+				AppState: { currentState: 'active' },
+			},
 			ReactJSXRuntime: { jsx: noop, jsxs: noop, Fragment: 'Fragment' },
 		},
 		components: { Page: componentStub },
+		externals: {
+			ReactNativeClipboard: { Clipboard: { setString: noop } },
+		},
 		discord: {
-			actions: { ToastActionCreators: { open: noop } },
+			actions: {
+				ToastActionCreators: { open: noop },
+				ActionSheetActionCreators: {
+					openLazy: noop,
+					hideActionSheet: noop,
+				},
+			},
 			design: { Design: design },
+			common: {
+				flux: { Dispatcher: { dispatch: noop } },
+			},
 			flux: {
 				getStore: (_name, callback) => {
 					try {
@@ -57,8 +72,8 @@ const sandbox = {
 					return unsubscribe
 				},
 				withStoreName: () => () => false,
+				onAnyFluxEventDispatched: () => unsubscribe,
 			},
-			common: {},
 		},
 		modules: {
 			finders: {

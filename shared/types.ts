@@ -7,7 +7,7 @@
  * can be bundled into the Valenced plugin and into desktop clients.
  *
  * Protocol knowledge is adapted from KornolQuest Mobile (Talya, Etorix and
- * contributors, GPL-3.0-or-later), which in turn ports desktop Questify and
+ * contributors, GPL-3.0-or-later), desktop Questify, Orion's public docs and
  * Venus Patches' quest completer.
  */
 
@@ -27,6 +27,18 @@ export interface QuestUserStatus {
 	progress: Record<string, { value?: number } | undefined>
 }
 
+export type RewardCategory =
+	| 'nitro'
+	| 'currency'
+	| 'avatar_decoration'
+	| 'game_item'
+
+export interface QuestReward {
+	name: string
+	orbQuantity: number
+	categories: RewardCategory[]
+}
+
 export interface Quest {
 	id: string
 	name: string
@@ -34,13 +46,18 @@ export interface Quest {
 	/** Raw task map keyed by task type, as Discord delivers it. */
 	tasks: Record<string, QuestTask | undefined>
 	userStatus: QuestUserStatus | null
+	reward: QuestReward
 	/** The untouched object, for debugging and forward compatibility. */
 	raw: any
 }
 
 export type SpeedMode = 'realtime' | 'balanced' | 'fast'
 
+export type RewardFilter = 'any' | RewardCategory
+
 export interface QuestCompleterSettings {
+	/** Global pause: the engine idles while on. */
+	paused: boolean
 	autoEnroll: boolean
 	autoComplete: boolean
 	/**
@@ -48,6 +65,9 @@ export interface QuestCompleterSettings {
 	 * code, both leave claiming to a manual tap in the Quests screen.
 	 */
 	autoClaim: boolean
+	rewardFilter: RewardFilter
+	/** Quest ids the user told the plugin to leave alone. */
+	ignoredQuestIds: string[]
 	speedMode: SpeedMode
 	/**
 	 * Experimental heartbeat progress for PLAY_ON_DESKTOP / PLAY_ACTIVITY.
@@ -57,16 +77,22 @@ export interface QuestCompleterSettings {
 	experimentalHeartbeats: boolean
 	/** Engine scan interval, seconds. */
 	pollIntervalSeconds: number
+	/** Toast when a quest completes. */
+	notifyCompleted: boolean
 	debugMode: boolean
 }
 
 export const defaultSettings: QuestCompleterSettings = {
+	paused: false,
 	autoEnroll: true,
 	autoComplete: true,
 	autoClaim: false,
+	rewardFilter: 'any',
+	ignoredQuestIds: [],
 	speedMode: 'balanced',
 	experimentalHeartbeats: false,
 	pollIntervalSeconds: 60,
+	notifyCompleted: true,
 	debugMode: false,
 }
 
@@ -123,6 +149,9 @@ export interface QuestStoreShape {
 	getQuests?: () => any
 	getQuest?: (questId: string) => any
 	isQuestAccessSuspended?: boolean | (() => boolean)
+	questAccessSuspendedUntil?: string | null
+	questEnrollmentBlockedUntil?: string | null
+	enrollmentBlockedUntil?: string | null
 }
 
 export interface EngineLog {
@@ -132,8 +161,65 @@ export interface EngineLog {
 	debug(...args: unknown[]): void
 }
 
+export type ServerStatusKind = 'enroll' | 'video' | 'heartbeat' | 'claim'
+
+export interface EngineHost {
+	getRest(): RestClient | null
+	getStore(): QuestStoreShape | null
+	getSettings(): QuestCompleterSettings
+	log: EngineLog
+	notify(message: string, tone?: 'default' | 'success' | 'critical'): void
+	/** Optional desktop-metadata enrollment body (Valenced adapter). */
+	getEnrollPayload?(questId: string): Record<string, unknown>
+	/**
+	 * Optional client sync: mirror a server reply into Discord's stores and
+	 * return the normalized user status to overlay until the store catches
+	 * up.
+	 */
+	applyServerStatus?(
+		kind: ServerStatusKind,
+		questId: string,
+		body: any,
+	): QuestUserStatus | null
+	/** Optional: ask the client to refetch its quest list. */
+	refreshQuests?(): void
+	/** Optional: whether the app is in the foreground. undefined = unknown. */
+	isAppActive?(): boolean | undefined
+}
+
+export type QuestState =
+	| 'not-enrolled'
+	| 'enrolled'
+	| 'completed'
+	| 'claimed'
+	| 'ignored'
+	| 'expired'
+	| 'unsupported'
+
 export interface QuestDisplayRow {
 	id: string
 	name: string
 	detail: string
+	reward: string
+	state: QuestState
+	taskKind: 'video' | 'play' | 'activity' | null
+	ignored: boolean
+	canEnroll: boolean
+	canRun: boolean
+	canClaim: boolean
+}
+
+export interface EngineStatus {
+	paused: boolean
+	suspended: boolean
+	suspendedUntil: string | null
+	enrollmentBlockedUntil: string | null
+	trackedCount: number
+	completedCount: number
+	lastScanAt: string | null
+	lastError: string | null
+	runningQuestId: string | null
+	runningQuestName: string | null
+	enrolledCount: number
+	claimableCount: number
 }

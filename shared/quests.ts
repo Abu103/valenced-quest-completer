@@ -4,7 +4,8 @@
  *
  * Discord quest protocol helpers. Requests go through the client's own
  * authenticated HTTP module (injected as RestClient), using relative URLs.
- * Endpoint shapes and pacing follow KornolQuest Mobile / Questify / Venus.
+ * Endpoint shapes, pacing and error handling follow KornolQuest Mobile /
+ * Questify / Venus / Orion's published behaviour.
  */
 
 import {
@@ -13,13 +14,20 @@ import {
 	VIDEO_TASKS,
 	type EngineLog,
 	type Quest,
+	type QuestReward,
 	type QuestStoreShape,
 	type QuestTask,
 	type QuestUserStatus,
 	type RestClient,
 	type RestResponse,
+	type RewardCategory,
+	type RewardFilter,
 	type TaskChoice,
 } from './types'
+
+const EXPIRY_MARGIN_MS = 60_000
+const MAX_RETRY_AFTER_MS = 86_400_000
+const NITRO_SKU_IDS = new Set(['521842865731829760', '521846918637420545'])
 
 function pick(obj: any, camel: string, snake: string): any {
 	if (!obj) return undefined
@@ -34,9 +42,18 @@ function isOk(response: RestResponse | null | undefined): boolean {
 	return response.body != null
 }
 
+function entriesOf(input: any): Array<[string, any]> {
+	if (!input) return []
+	if (input instanceof Map) return [...input.entries()].map(([k, v]) => [String(k), v])
+	if (Array.isArray(input)) return input.map((v, i) => [String(i), v])
+	if (typeof input === 'object') return Object.entries(input)
+	return []
+}
+
 function asMapValues(input: any): any[] {
 	if (!input) return []
 	if (Array.isArray(input)) return input
+	if (input instanceof Map) return [...input.values()]
 	if (typeof input.values === 'function') {
 		try {
 			return Array.from(input.values())
@@ -48,6 +65,55 @@ function asMapValues(input: any): any[] {
 	return []
 }
 
+function normalizeProgress(input: any): Record<string, { value?: number } | undefined> {
+	const out: Record<string, { value?: number } | undefined> = {}
+	for (const [key, value] of entriesOf(input)) {
+		if (value && typeof value === 'object') {
+			out[key] = {
+				value:
+					typeof (value as any).value === 'number'
+						? (value as any).value
+						: typeof (value as any).progress === 'number'
+							? (value as any).progress
+							: undefined,
+			}
+		}
+	}
+	return out
+}
+
+function normalizeReward(raw: any): QuestReward {
+	const config = raw?.config ?? {}
+	const rewardsConfig =
+		pick(config, 'rewardsConfig', 'rewards_config') ?? {}
+	const list: any[] = Array.isArray(rewardsConfig.rewards)
+		? rewardsConfig.rewards
+		: []
+	const categories = new Set<RewardCategory>()
+	const names: string[] = []
+	let orbQuantity = 0
+
+	for (const reward of list) {
+		if (!reward || typeof reward !== 'object') continue
+		const messages = reward.messages ?? {}
+		const name = String(messages.name ?? messages.nameWithArticle ?? '').trim()
+		if (name) names.push(name)
+		const label = `${messages.name ?? ''} ${messages.nameWithArticle ?? ''}`.toLowerCase()
+		const orbs = typeof reward.orbQuantity === 'number' ? reward.orbQuantity : 0
+		orbQuantity += orbs
+		if (NITRO_SKU_IDS.has(reward.skuId) || label.includes('nitro'))
+			categories.add('nitro')
+		if (orbs > 0 || label.includes('orb')) categories.add('currency')
+		if (label.includes('decoration')) categories.add('avatar_decoration')
+	}
+	if (categories.size === 0) categories.add('game_item')
+	return {
+		name: names.length ? names.join(' + ') : 'Reward',
+		orbQuantity,
+		categories: [...categories],
+	}
+}
+
 export function normalizeQuest(raw: any): Quest | null {
 	if (!raw || typeof raw.id !== 'string') return null
 
@@ -56,16 +122,20 @@ export function normalizeQuest(raw: any): Quest | null {
 		pick(config, 'taskConfigV2', 'task_config_v2') ??
 		pick(config, 'taskConfig', 'task_config') ??
 		{}
-	const rawTasks: Record<string, any> = taskConfig.tasks ?? {}
-
+	const legacyApp = config.application
 	const tasks: Record<string, QuestTask | undefined> = {}
-	for (const [key, value] of Object.entries(rawTasks)) {
+	for (const [key, value] of entriesOf(taskConfig.tasks)) {
 		if (!value || typeof value !== 'object') continue
 		const task = value as any
+		const applications = Array.isArray(task.applications)
+			? task.applications
+			: legacyApp?.id
+				? [legacyApp]
+				: undefined
 		tasks[key] = {
 			type: task.type ?? key,
 			target: typeof task.target === 'number' ? task.target : 0,
-			applications: task.applications,
+			applications,
 			externalIds: pick(task, 'externalIds', 'external_ids'),
 		}
 	}
@@ -89,7 +159,7 @@ export function normalizeQuest(raw: any): Quest | null {
 			enrolledAt: pick(statusRaw, 'enrolledAt', 'enrolled_at') ?? null,
 			completedAt: pick(statusRaw, 'completedAt', 'completed_at') ?? null,
 			claimedAt: pick(statusRaw, 'claimedAt', 'claimed_at') ?? null,
-			progress: statusRaw.progress ?? {},
+			progress: normalizeProgress(statusRaw.progress),
 		}
 	}
 
@@ -103,7 +173,24 @@ export function normalizeQuest(raw: any): Quest | null {
 		expiresAt: pick(config, 'expiresAt', 'expires_at') ?? null,
 		tasks,
 		userStatus,
+		reward: normalizeReward(raw),
 		raw,
+	}
+}
+
+/** Build a QuestUserStatus from a REST reply body (camelCase or snake_case). */
+export function userStatusFromBody(body: any): QuestUserStatus | null {
+	const raw = body?.user_status ?? body?.userStatus ?? body
+	if (!raw || typeof raw !== 'object') return null
+	const enrolledAt = pick(raw, 'enrolledAt', 'enrolled_at') ?? null
+	const completedAt = pick(raw, 'completedAt', 'completed_at') ?? null
+	const claimedAt = pick(raw, 'claimedAt', 'claimed_at') ?? null
+	if (!enrolledAt && !completedAt && !claimedAt) return null
+	return {
+		enrolledAt,
+		completedAt,
+		claimedAt,
+		progress: normalizeProgress(raw.progress),
 	}
 }
 
@@ -115,10 +202,11 @@ export function questProgress(quest: Quest, taskType: string): number {
 	return 0
 }
 
+/** A quest without an expiry never expires; a NaN expiry is ignored too. */
 export function isExpired(quest: Quest, now = Date.now()): boolean {
 	if (!quest.expiresAt) return false
 	const when = Date.parse(quest.expiresAt)
-	return Number.isFinite(when) && when <= now
+	return Number.isFinite(when) && when <= now + EXPIRY_MARGIN_MS
 }
 
 /**
@@ -150,6 +238,36 @@ export function chooseTask(
 		}
 	}
 	return null
+}
+
+export function rewardMatchesFilter(
+	reward: QuestReward,
+	filter: RewardFilter,
+): boolean {
+	if (filter === 'any') return true
+	return reward.categories.includes(filter)
+}
+
+export function rewardLabel(reward: QuestReward): string {
+	const parts = reward.categories.map(category => {
+		switch (category) {
+			case 'currency':
+				return reward.orbQuantity > 0
+					? `${reward.orbQuantity} Orb${reward.orbQuantity === 1 ? '' : 's'}`
+					: 'Orbs'
+			case 'avatar_decoration':
+				return 'Avatar decoration'
+			case 'nitro':
+				return 'Nitro'
+			case 'game_item':
+				return 'In-game item'
+		}
+	})
+	const unique = [...new Set(parts)]
+	if (reward.name && reward.name !== 'Reward') {
+		return `${reward.name} (${unique.join(', ')})`
+	}
+	return unique.join(', ')
 }
 
 export function questsFromStore(store: QuestStoreShape | null): Quest[] | null {
@@ -189,12 +307,12 @@ async function restGetQuests(
 		log?.debug(`fetchQuests: ${quests.length} quests from GET ${url}`)
 		return quests
 	} catch (error) {
-		log?.warn(`GET ${url} failed`, error)
+		log?.debug(`GET ${url} failed`, error)
 		return null
 	}
 }
 
-/** Store first (what the Quests screen shows, so freshest), then REST. */
+/** Store first (what the Quests screen shows), then REST fallback. */
 export async function fetchQuests(
 	rest: RestClient | null,
 	store: QuestStoreShape | null,
@@ -214,31 +332,130 @@ export async function fetchQuests(
 	return []
 }
 
-export interface PostResult {
+export interface QuestResponse {
 	ok: boolean
 	status: number
 	body: any
+	code?: string | number
+	message?: string
+	retryAfterMs?: number
+	error?: string
 }
 
-async function restPost(
+const sleep = (ms: number) =>
+	new Promise<void>(resolve => setTimeout(resolve, ms))
+
+function parseRetryAfterMs(body: any, status: number): number {
+	const raw =
+		body?.retry_after ??
+		body?.retryAfter ??
+		body?.retry_after_ms
+	const seconds = Number(raw)
+	if (Number.isFinite(seconds) && seconds > 0) {
+		return Math.min(seconds * 1000, MAX_RETRY_AFTER_MS)
+	}
+	if (status === 429) return 60_000
+	return 0
+}
+
+function errorDetails(body: any): { code?: string | number; message?: string } {
+	const error = body?.error ?? body
+	const code =
+		typeof error?.code === 'string' || typeof error?.code === 'number'
+			? error.code
+			: typeof body?.code === 'string' || typeof body?.code === 'number'
+				? body.code
+				: undefined
+	const message =
+		typeof error?.message === 'string'
+			? error.message
+			: typeof body?.message === 'string'
+				? body.message
+				: undefined
+	return { code, message }
+}
+
+/**
+ * POST through the client's HTTP module with conservative retries:
+ * network errors and 5xx retry with exponential backoff; 429 retries only
+ * when Retry-After is short, otherwise returns retryAfterMs so the engine
+ * can back the quest off without stalling the scan; 4xx return immediately.
+ */
+async function postQuest(
 	rest: RestClient | null,
 	url: string,
-	body?: unknown,
-	log?: EngineLog,
-): Promise<PostResult> {
-	if (!rest) return { ok: false, status: 0, body: null }
-	try {
-		const response = await rest.post({ url, body, retries: 1 })
-		const result = {
-			ok: isOk(response),
-			status: response?.status ?? 0,
-			body: response?.body ?? null,
+	body: unknown,
+	log: EngineLog | undefined,
+	maxAttempts = 2,
+): Promise<QuestResponse> {
+	if (!rest) {
+		return { ok: false, status: 0, body: null, error: 'HTTP module unavailable' }
+	}
+	let last: QuestResponse = {
+		ok: false,
+		status: 0,
+		body: null,
+		error: 'Request failed',
+	}
+	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+		try {
+			const response = await rest.post({ url, body, retries: 1 })
+			const status = response?.status ?? 0
+			const responseBody = response?.body ?? null
+			if (isOk(response)) {
+				log?.debug(`POST ${url} -> HTTP ${status}, ok=true`)
+				return { ok: true, status, body: responseBody }
+			}
+			const retryAfterMs = parseRetryAfterMs(responseBody, status)
+			const details = errorDetails(responseBody)
+			const result: QuestResponse = {
+				ok: false,
+				status,
+				body: responseBody,
+				...details,
+				retryAfterMs: retryAfterMs > 0 ? retryAfterMs : undefined,
+			}
+			log?.debug(
+				`POST ${url} -> HTTP ${status}, ok=false${details.code !== undefined ? `, code=${details.code}` : ''}`,
+			)
+			if (
+				status === 429 &&
+				retryAfterMs > 0 &&
+				retryAfterMs <= 3_000 &&
+				attempt < maxAttempts
+			) {
+				await sleep(retryAfterMs)
+				last = result
+				continue
+			}
+			if (status >= 500 && attempt < maxAttempts) {
+				await sleep(500 * 2 ** (attempt - 1))
+				last = result
+				continue
+			}
+			return result
+		} catch (error) {
+			log?.debug(`POST ${url} threw`, error)
+			last = {
+				ok: false,
+				status: 0,
+				body: null,
+				error: error instanceof Error ? error.message : String(error),
+			}
+			if (attempt < maxAttempts) {
+				await sleep(500 * 2 ** (attempt - 1))
+				continue
+			}
 		}
-		log?.debug(`POST ${url} -> HTTP ${result.status}, ok=${result.ok}`)
-		return result
-	} catch (error) {
-		log?.warn(`POST ${url} threw`, error)
-		return { ok: false, status: 0, body: null }
+	}
+	return last
+}
+
+export function defaultEnrollPayload(): Record<string, unknown> {
+	return {
+		location: QUEST_HOME_MOBILE,
+		metadata_sealed: null,
+		traffic_metadata_sealed: null,
 	}
 }
 
@@ -246,21 +463,13 @@ export async function enrollQuest(
 	rest: RestClient | null,
 	questId: string,
 	log?: EngineLog,
-): Promise<boolean> {
-	const result = await restPost(
-		rest,
-		`/quests/${questId}/enroll`,
-		{
-			location: QUEST_HOME_MOBILE,
-			metadata_sealed: null,
-			traffic_metadata_sealed: null,
-		},
-		log,
-	)
-	log?.debug(`enroll ${questId}: HTTP ${result.status}, ok=${result.ok}`)
+	payload?: Record<string, unknown>,
+): Promise<QuestResponse> {
+	const body = payload ?? defaultEnrollPayload()
+	const result = await postQuest(rest, `/quests/${questId}/enroll`, body, log)
 	if (!result.ok)
-		log?.warn(`Enroll failed for quest ${questId}`, result.status, result.body)
-	return result.ok
+		log?.warn(`Enroll failed for quest ${questId}`, result.status, result.code, result.message)
+	return result
 }
 
 export async function reportVideoProgress(
@@ -268,24 +477,21 @@ export async function reportVideoProgress(
 	questId: string,
 	timestampSeconds: number,
 	log?: EngineLog,
-): Promise<boolean> {
-	const seconds = Math.floor(timestampSeconds)
-	const result = await restPost(
+): Promise<QuestResponse> {
+	// Fractional seconds like Discord's own player, rounded to milliseconds.
+	const timestamp = Math.round(timestampSeconds * 1000) / 1000
+	const result = await postQuest(
 		rest,
 		`/quests/${questId}/video-progress`,
-		{ timestamp: seconds },
+		{ timestamp },
 		log,
 	)
 	log?.debug(
-		`video progress ${questId}: reported ${seconds}s, HTTP ${result.status}, ok=${result.ok}`,
+		`video progress ${questId}: reported ${timestamp}s, HTTP ${result.status}, ok=${result.ok}`,
 	)
 	if (!result.ok)
-		log?.warn(
-			`Video progress failed for quest ${questId}`,
-			result.status,
-			result.body,
-		)
-	return result.ok
+		log?.warn(`Video progress failed for quest ${questId}`, result.status, result.code, result.message)
+	return result
 }
 
 const executablePathCache = new Map<string, string | null>()
@@ -293,7 +499,7 @@ const executablePathCache = new Map<string, string | null>()
 /**
  * Resolve a Windows executable path for a game quest, the way Venus does:
  * pick a real game exe from GET /applications/public, never a launcher,
- * test, setup or helper binary, and keep its last two path components.
+ * test, setup or helper binary, ranked so paths without a folder come last.
  */
 export async function resolveExecutablePath(
 	rest: RestClient | null,
@@ -316,8 +522,10 @@ export async function resolveExecutablePath(
 		const executables: any[] = Array.isArray(app?.executables)
 			? app.executables
 			: []
-		const badName =
-			/(^|[/_.-])(test|launcher|crash|helper|setup|update|install|unins)/i
+		const rank = (name: string) =>
+			(/(^|[/_.-])(test|launcher|crash|helper|setup|update|install|unins)/i.test(name)
+				? 2
+				: 0) + (name.includes('/') ? 0 : 1)
 		const names = executables
 			.filter(
 				(e: any) =>
@@ -333,27 +541,33 @@ export async function resolveExecutablePath(
 					.replace(/\\/g, '/')
 					.toLowerCase(),
 			)
-			.filter((name: string) => !badName.test(name))
-		names.sort()
+			.filter((name: string) => !/(^|\/)\.\.(\/|$)/.test(name))
+		names.sort((a: string, b: string) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0))
 		if (names.length) {
 			const parts = names[0].split('/').filter(Boolean)
-			path =
-				parts.length >= 2
-					? parts.slice(-2).join('/')
-					: app?.name
-						? `${String(app.name).toLowerCase()}/${parts[0]}`
-						: null
+			if (parts.length >= 2) {
+				path = parts.slice(-2).join('/')
+			} else {
+				const folder = String(app?.name ?? '')
+					.toLowerCase()
+					.replace(/[<>:"/\\|?*]/g, '')
+					.trim()
+				path = folder ? `${folder}/${parts[0]}` : null
+			}
 		}
 		log?.debug(
 			`executable lookup for application ${applicationId}: ${
 				path ?? 'no suitable Windows executable found'
 			}`,
 		)
-		if (executablePathCache.size >= 64) {
-			const oldest = executablePathCache.keys().next().value
-			if (oldest !== undefined) executablePathCache.delete(oldest)
+		// Only cache a successful answer.
+		if (response?.body != null) {
+			if (executablePathCache.size >= 64) {
+				const oldest = executablePathCache.keys().next().value
+				if (oldest !== undefined) executablePathCache.delete(oldest)
+			}
+			executablePathCache.set(applicationId, path)
 		}
-		executablePathCache.set(applicationId, path)
 	} catch (error) {
 		log?.warn(
 			`Executable lookup failed for application ${applicationId}`,
@@ -371,6 +585,7 @@ export interface HeartbeatReply {
 	completed: boolean
 	/** Raw reply body (snake_case user status shape). */
 	body: any
+	response: QuestResponse
 }
 
 export async function sendHeartbeat(
@@ -387,12 +602,7 @@ export async function sendHeartbeat(
 		body.application_id = applicationId
 		if (executablePath) body.executable_path = executablePath
 	}
-	const result = await restPost(
-		rest,
-		`/quests/${questId}/heartbeat`,
-		body,
-		log,
-	)
+	const result = await postQuest(rest, `/quests/${questId}/heartbeat`, body, log)
 	const replyBody = result.body ?? {}
 	const progressEntry = replyBody?.progress?.[taskType]
 	return {
@@ -404,6 +614,7 @@ export async function sendHeartbeat(
 				: null,
 		completed: !!replyBody?.completed_at,
 		body: replyBody,
+		response: result,
 	}
 }
 
@@ -411,30 +622,33 @@ export async function claimQuest(
 	rest: RestClient | null,
 	questId: string,
 	log?: EngineLog,
-): Promise<boolean> {
-	const primary = await restPost(
+): Promise<QuestResponse> {
+	const primary = await postQuest(
 		rest,
 		`/quests/${questId}/claim-reward`,
 		{},
 		log,
+		1,
 	)
 	log?.debug(
 		`claim ${questId} via claim-reward: HTTP ${primary.status}, ok=${primary.ok}`,
 	)
-	if (primary.ok) return true
+	if (primary.ok) return primary
 	if (primary.status === 404) {
-		const legacy = await restPost(rest, `/quests/${questId}/claim`, {}, log)
+		const legacy = await postQuest(
+			rest,
+			`/quests/${questId}/claim`,
+			{},
+			log,
+			1,
+		)
 		log?.debug(
 			`claim ${questId} via legacy claim: HTTP ${legacy.status}, ok=${legacy.ok}`,
 		)
-		if (legacy.ok) return true
-		log?.warn(
-			`Claim failed for quest ${questId}`,
-			legacy.status,
-			legacy.body,
-		)
-		return false
+		if (legacy.ok) return legacy
+		log?.warn(`Claim failed for quest ${questId}`, legacy.status, legacy.code, legacy.message)
+		return legacy
 	}
-	log?.warn(`Claim failed for quest ${questId}`, primary.status, primary.body)
-	return false
+	log?.warn(`Claim failed for quest ${questId}`, primary.status, primary.code, primary.message)
+	return primary
 }

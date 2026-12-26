@@ -1,10 +1,10 @@
 {
 	"format": 1,
-	"id": "dev.mudas.questcompleter",
+	"id": "dev.zane.questcompleter",
 	"name": "Quest Completer",
 	"description": "Automatically enrolls in and completes Discord Quests in the background.",
-	"author": "mudas (https://github.com/Abu103 \"GitHub\")",
-	"version": "1.0.0",
+	"author": "zane (https://github.com/Abu103 \"GitHub\")",
+	"version": "2.0.0",
 	"dependencies": {
 		"valenced.api": {
 			"version": ">=1 <2"

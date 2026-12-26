@@ -104,4 +104,8 @@ export class DebugLog implements EngineLog {
 	getBuffer(): string[] {
 		return [...this.buffer]
 	}
+
+	clear(): void {
+		this.buffer = []
+	}
 }
