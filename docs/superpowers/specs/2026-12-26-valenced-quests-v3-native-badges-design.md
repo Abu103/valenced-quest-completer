@@ -77,6 +77,7 @@ Keep platform-neutral TypeScript; all new network/client touching goes through i
 
 **Quest model**
 - Keep `trafficMetadataSealed` from raw quest (`raw.trafficMetadataSealed ?? raw.traffic_metadata_sealed`) on `Quest`, plus `features: number[]` from `config.features` (used to detect `MOBILE_ACTIVITY_QUEST = 36`).
+- REST fallback: when `GET /quests/@me` (or `/quests/user`) is used, capture top-level `excluded_quests` ids, `quest_access_suspended_until`, and `quest_enrollment_blocked_until` as well as `quests`; expose them through the host so gate state and the locked count work even when QuestStore is missing. `GET /quests/{id}` (any active quest config) and `GET /quests/@me/claimed` (claimed history) are optional fallbacks for catalog details/history; v3 only uses them if trivial, catalog already carries full configs.
 - Enrollment payload selection for Valenced:
   1. Start with `defaultEnrollPayload()` (`location: 12`, nulls) as today.
   2. Adapter may enrich with Discord's `QuestDataUtils` (`getAdDecisionData`, `getAdMetadataSealed`, `getAdTrafficMetadataSealed`) as today.
@@ -126,6 +127,7 @@ Keep platform-neutral TypeScript; all new network/client touching goes through i
 - Engine heartbeat changes:
   - `experimentalHeartbeats` setting renamed in UI to "Play and activity heartbeats (desktop identity)"; keep stored key `experimentalHeartbeats` for compatibility.
   - When enabled and desktop transport available, `runHeartbeatQuest`: `resolveExecutablePath(rest, appId, log, { desktop: true })`; `sendHeartbeat` called with desktop rest; body `{ application_id, terminal: false }` plus `executable_path`; terminal beat `{ terminal: true }`; pacing unchanged (60s; when target-left <= 60s wait left+1s); mobile activity (features includes 36) uses phone rest; play always desktop; activity non-mobile desktop.
+  - Heartbeat confirmed constraints: Discord only counts heartbeats from a desktop client (missing `Electron/...` in the UA gets 401), each accepted beat credits up to about 2 minutes, and `stream_key` is only for stream quests (not sent here). The desktop UA builder includes `discord/<version> Chrome/<chrome> Electron/<electron> Safari/537.36`.
   - If heartbeat fails with 401/403: back off 6h as today, and set a status warning "Desktop identity may not be active"; if native reports not hooked, disable heartbeats for the session and log.
   - `PlayerActivity` / `PLAY_ACTIVITY` currently included in HEARTBEAT_TASKS; keep.
   - Settings status: native desktop identity "Active / Unavailable" row; show hint.
