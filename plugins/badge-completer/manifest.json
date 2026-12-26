@@ -4,7 +4,7 @@
 	"name": "Badge Completer",
 	"description": "Farms Discord Game Time and Game Variety badges with desktop-identity activity reports, plus instant HypeSquad.",
 	"author": "zane (https://github.com/Abu103 \"GitHub\")",
-	"version": "1.0.2",
+	"version": "1.0.3",
 	"dependencies": {
 		"valenced.api": {
 			"version": ">=1 <2"

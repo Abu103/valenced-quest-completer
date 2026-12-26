@@ -22,10 +22,8 @@ import {
 	type BadgeGame,
 	type BadgeLedger,
 } from './badges'
-import {
-	createDesktopContext,
-	type DesktopContext,
-} from './desktop'
+import { createDesktopContext, type DesktopContext } from './desktop'
+import { thrownResponse } from './quests'
 import type { EngineLog, RestClient, RestResponse } from './types'
 
 export type BadgeMode = 'variety' | 'time' | 'both'
@@ -232,10 +230,17 @@ export class BadgeEngine {
 				body: response?.body ?? null,
 			}
 		} catch (error) {
+			// Discord's HTTP module throws error responses; keep the real
+			// status instead of collapsing every failure to 0.
+			const thrown = thrownResponse(error)
 			return {
 				ok: false,
-				status: 0,
-				body: error instanceof Error ? error.message : String(error),
+				status: thrown?.status ?? 0,
+				body: thrown
+					? thrown.body
+					: error instanceof Error
+						? error.message
+						: String(error),
 			}
 		}
 	}
