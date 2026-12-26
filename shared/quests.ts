@@ -421,6 +421,58 @@ function parseRetryAfterMs(body: any, status: number): number {
 	return 0
 }
 
+export interface ThrownResponse {
+	status: number
+	body: any
+	retryAfter?: unknown
+	headers?: any
+}
+
+/**
+ * Discord's HTTP module throws the full response object on error statuses
+ * instead of returning it (observed on device: {status:429, retryAfter,
+ * headers:{'retry-after':...}, body:{retry_after}}). Normalize that shape
+ * so callers can honor the real status and Retry-After instead of treating
+ * every failure as a network error with status 0.
+ */
+export function thrownResponse(error: unknown): ThrownResponse | null {
+	if (!error || typeof error !== 'object') return null
+	const candidate = error as any
+	const status = candidate.status
+	if (typeof status !== 'number' || !Number.isFinite(status) || status <= 0)
+		return null
+	let body = candidate.body ?? null
+	if (body == null && typeof candidate.text === 'string') {
+		try {
+			body = JSON.parse(candidate.text)
+		} catch {
+			body = null
+		}
+	}
+	return {
+		status,
+		body,
+		retryAfter: candidate.retryAfter,
+		headers: candidate.headers,
+	}
+}
+
+function retryAfterMsFrom(response: any, body: any, status: number): number {
+	const fromBody = parseRetryAfterMs(body, status)
+	if (fromBody > 0) return fromBody
+	const retrySeconds = Number(response?.retryAfter)
+	if (Number.isFinite(retrySeconds) && retrySeconds > 0) {
+		return Math.min(retrySeconds * 1000, MAX_RETRY_AFTER_MS)
+	}
+	const headerSeconds = Number(
+		response?.headers?.['retry-after'] ?? response?.headers?.['Retry-After'],
+	)
+	if (Number.isFinite(headerSeconds) && headerSeconds > 0) {
+		return Math.min(headerSeconds * 1000, MAX_RETRY_AFTER_MS)
+	}
+	return 0
+}
+
 function errorDetails(body: any): { code?: string | number; message?: string } {
 	const error = body?.error ?? body
 	const code =
@@ -461,55 +513,70 @@ async function postQuest(
 		error: 'Request failed',
 	}
 	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+		let response: any
 		try {
-			const response = await rest.post({ url, body, retries: 1 })
-			const status = response?.status ?? 0
-			const responseBody = response?.body ?? null
-			if (isOk(response)) {
-				log?.debug(`POST ${url} -> HTTP ${status}, ok=true`)
-				return { ok: true, status, body: responseBody }
-			}
-			const retryAfterMs = parseRetryAfterMs(responseBody, status)
-			const details = errorDetails(responseBody)
-			const result: QuestResponse = {
-				ok: false,
-				status,
-				body: responseBody,
-				...details,
-				retryAfterMs: retryAfterMs > 0 ? retryAfterMs : undefined,
-			}
-			log?.debug(
-				`POST ${url} -> HTTP ${status}, ok=false${details.code !== undefined ? `, code=${details.code}` : ''}`,
-			)
-			if (
-				status === 429 &&
-				retryAfterMs > 0 &&
-				retryAfterMs <= 3_000 &&
-				attempt < maxAttempts
-			) {
-				await sleep(retryAfterMs)
-				last = result
-				continue
-			}
-			if (status >= 500 && attempt < maxAttempts) {
-				await sleep(500 * 2 ** (attempt - 1))
-				last = result
-				continue
-			}
-			return result
+			response = await rest.post({ url, body, retries: 1 })
 		} catch (error) {
-			log?.debug(`POST ${url} threw`, error)
-			last = {
-				ok: false,
-				status: 0,
-				body: null,
-				error: error instanceof Error ? error.message : String(error),
+			const thrown = thrownResponse(error)
+			if (!thrown) {
+				log?.debug(`POST ${url} threw`, error)
+				last = {
+					ok: false,
+					status: 0,
+					body: null,
+					error: error instanceof Error ? error.message : String(error),
+				}
+				if (attempt < maxAttempts) {
+					await sleep(500 * 2 ** (attempt - 1))
+					continue
+				}
+				break
 			}
-			if (attempt < maxAttempts) {
-				await sleep(500 * 2 ** (attempt - 1))
-				continue
+			// Discord's HTTP module throws error responses; treat the thrown
+			// response like a returned failure so status and Retry-After
+			// reach the engine instead of collapsing to a status-0 error.
+			response = {
+				ok: false,
+				status: thrown.status,
+				body: thrown.body,
+				retryAfter: thrown.retryAfter,
+				headers: thrown.headers,
 			}
 		}
+		const status = response?.status ?? 0
+		const responseBody = response?.body ?? null
+		if (isOk(response)) {
+			log?.debug(`POST ${url} -> HTTP ${status}, ok=true`)
+			return { ok: true, status, body: responseBody }
+		}
+		const retryAfterMs = retryAfterMsFrom(response, responseBody, status)
+		const details = errorDetails(responseBody)
+		const result: QuestResponse = {
+			ok: false,
+			status,
+			body: responseBody,
+			...details,
+			retryAfterMs: retryAfterMs > 0 ? retryAfterMs : undefined,
+		}
+		log?.debug(
+			`POST ${url} -> HTTP ${status}, ok=false${details.code !== undefined ? `, code=${details.code}` : ''}`,
+		)
+		if (
+			status === 429 &&
+			retryAfterMs > 0 &&
+			retryAfterMs <= 3_000 &&
+			attempt < maxAttempts
+		) {
+			await sleep(retryAfterMs)
+			last = result
+			continue
+		}
+		if (status >= 500 && attempt < maxAttempts) {
+			await sleep(500 * 2 ** (attempt - 1))
+			last = result
+			continue
+		}
+		return result
 	}
 	return last
 }

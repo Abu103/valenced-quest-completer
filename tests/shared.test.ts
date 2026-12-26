@@ -420,6 +420,66 @@ describe('quest protocol helpers', () => {
 		expect(calls).toBe(1)
 	})
 
+	it('normalizes a thrown 429 response without hammering', async () => {
+		let calls = 0
+		const rest: RestClient = {
+			get: async () => ({ ok: true, status: 200, body: [] }),
+			post: async () => {
+				calls++
+				// Shape Discord's HTTP module throws on error statuses.
+				throw {
+					ok: false,
+					status: 429,
+					retryAfter: 2962,
+					headers: { 'retry-after': '2962' },
+					body: {
+						message: 'You are being rate limited.',
+						retry_after: 2961.624,
+						global: false,
+					},
+					text: '{"message":"You are being rate limited."}',
+				}
+			},
+		}
+		const result = await enrollQuest(rest, 'q1')
+		expect(result.ok).toBe(false)
+		expect(result.status).toBe(429)
+		expect(result.retryAfterMs).toBe(2_961_624)
+		expect(result.message).toBe('You are being rate limited.')
+		expect(calls).toBe(1)
+	})
+
+	it('retries a thrown 500 once, then gives up', async () => {
+		let calls = 0
+		const rest: RestClient = {
+			get: async () => ({ ok: true, status: 200, body: [] }),
+			post: async () => {
+				calls++
+				throw { status: 500, body: { message: 'boom' } }
+			},
+		}
+		const result = await reportVideoProgress(rest, 'q1', 5)
+		expect(result.ok).toBe(false)
+		expect(result.status).toBe(500)
+		expect(calls).toBe(2)
+	})
+
+	it('treats a thrown plain error as a network failure', async () => {
+		let calls = 0
+		const rest: RestClient = {
+			get: async () => ({ ok: true, status: 200, body: [] }),
+			post: async () => {
+				calls++
+				throw new Error('socket closed')
+			},
+		}
+		const result = await enrollQuest(rest, 'q1')
+		expect(result.ok).toBe(false)
+		expect(result.status).toBe(0)
+		expect(result.error).toBe('socket closed')
+		expect(calls).toBe(2)
+	})
+
 	it('retries a 500 once, then gives up', async () => {
 		let calls = 0
 		const rest: RestClient = {
