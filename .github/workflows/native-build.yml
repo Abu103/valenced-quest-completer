@@ -12,17 +12,25 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - uses: android-actions/setup-android@v3
       - uses: oven-sh/setup-bun@v2
-      - name: Build JS bundles
+      - name: Build Valenced plugin CLI
         run: |
           bun install --ignore-scripts
-          bun run build
+          (cd node_modules/@valenced/plugin-cli && ../../.bin/tsc -p tsconfig.json)
+      - name: Build JS bundles
+        run: bun run build
+      - name: Ensure Android SDK packages
+        run: |
+          SDKMANAGER=$(command -v sdkmanager || find "${ANDROID_HOME:-/usr/local/lib/android/sdk}" -name sdkmanager -type f | head -1)
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" >/dev/null
       - name: Package plugins (Kotlin + JS)
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.READ_PACKAGES_TOKEN }}
-        run: ./gradlew packageAllPlugins
+        run: |
+          chmod +x gradlew
+          ./gradlew packageAllPlugins --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: valenced-plugin-zips
