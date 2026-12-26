@@ -47,8 +47,20 @@ export interface Quest {
 	tasks: Record<string, QuestTask | undefined>
 	userStatus: QuestUserStatus | null
 	reward: QuestReward
+	/** Server-sealed attribution blob delivered with the quest list. */
+	trafficMetadataSealed: string | null
+	/** Config feature flags, e.g. 36 = MOBILE_ACTIVITY_QUEST. */
+	features: number[]
 	/** The untouched object, for debugging and forward compatibility. */
 	raw: any
+}
+
+export interface RestQuestList {
+	quests: Quest[]
+	excludedQuestIds: string[]
+	accessSuspendedUntil: string | null
+	enrollmentBlockedUntil: string | null
+	source: 'store' | 'rest'
 }
 
 export type SpeedMode = 'realtime' | 'balanced' | 'fast'

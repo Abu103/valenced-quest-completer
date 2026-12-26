@@ -12,6 +12,7 @@ import {
 	defaultEnrollPayload,
 	defaultSettings,
 	enrollQuest,
+	fetchQuestsWithMeta,
 	normalizeQuest,
 	normalizeSettings,
 	questProgress,
@@ -224,6 +225,42 @@ describe('normalizeQuest', () => {
 		expect(orbs.reward.categories).toContain('currency')
 		expect(orbs.reward.orbQuantity).toBe(25)
 		expect(rewardLabel(orbs.reward)).toContain('25 Orbs')
+	})
+
+	it('preserves trafficMetadataSealed and features', () => {
+		const quest = normalizeQuest({
+			id: 'q1',
+			config: { features: [15, 36], taskConfigV2: { tasks: {} } },
+			trafficMetadataSealed: 'sealed-abc',
+		})!
+		expect(quest.trafficMetadataSealed).toBe('sealed-abc')
+		expect(quest.features).toEqual([15, 36])
+	})
+
+	it('reads REST fallback gates and excluded ids when the store is empty', async () => {
+		const rest: RestClient = {
+			get: async () => ({
+				ok: true,
+				status: 200,
+				body: {
+					quests: [{ id: 'q2', config: { taskConfigV2: { tasks: {} } } }],
+					excluded_quests: ['ex1', { id: 'ex2' }],
+					quest_access_suspended_until: '2027-01-01T00:00:00Z',
+					quest_enrollment_blocked_until: '2026-12-27T00:00:00Z',
+				},
+			}),
+			post: async () => ({ ok: true, status: 200, body: {} }),
+		}
+		const meta = await fetchQuestsWithMeta(
+			rest,
+			{ quests: new Map() },
+			new DebugLog(),
+		)
+		expect(meta.source).toBe('rest')
+		expect(meta.quests.map(q => q.id)).toEqual(['q2'])
+		expect(meta.excludedQuestIds).toEqual(['ex1', 'ex2'])
+		expect(meta.accessSuspendedUntil).toBe('2027-01-01T00:00:00Z')
+		expect(meta.enrollmentBlockedUntil).toBe('2026-12-27T00:00:00Z')
 	})
 
 	it('rejects entries without an id', () => {

@@ -19,6 +19,7 @@ import {
 	type QuestTask,
 	type QuestUserStatus,
 	type RestClient,
+	type RestQuestList,
 	type RestResponse,
 	type RewardCategory,
 	type RewardFilter,
@@ -174,6 +175,14 @@ export function normalizeQuest(raw: any): Quest | null {
 		tasks,
 		userStatus,
 		reward: normalizeReward(raw),
+		trafficMetadataSealed:
+			pick(raw, 'trafficMetadataSealed', 'traffic_metadata_sealed') ?? null,
+		features: Array.isArray(config.features)
+			? config.features.filter(
+					(feature: unknown): feature is number =>
+						typeof feature === 'number',
+				)
+			: [],
 		raw,
 	}
 }
@@ -290,46 +299,93 @@ export function questsFromStore(store: QuestStoreShape | null): Quest[] | null {
 	}
 }
 
-async function restGetQuests(
+function parseExcludedIds(body: any): string[] {
+	const raw = body?.excluded_quests ?? body?.excludedQuests ?? []
+	if (!Array.isArray(raw)) return []
+	return raw
+		.map((entry: any) =>
+			typeof entry === 'string'
+				? entry
+				: entry && typeof entry.id === 'string'
+					? entry.id
+					: null,
+		)
+		.filter((id: string | null): id is string => !!id)
+}
+
+function restGetQuests(
 	rest: RestClient | null,
 	url: string,
 	log?: EngineLog,
-): Promise<Quest[] | null> {
-	if (!rest) return null
-	try {
-		const response = await rest.get({ url, retries: 2 })
-		const body = response?.body
-		const list = body?.quests ?? (Array.isArray(body) ? body : null)
-		if (!Array.isArray(list)) return null
-		const quests = list
-			.map(normalizeQuest)
-			.filter((q): q is Quest => q !== null)
-		log?.debug(`fetchQuests: ${quests.length} quests from GET ${url}`)
-		return quests
-	} catch (error) {
-		log?.debug(`GET ${url} failed`, error)
-		return null
+): Promise<Omit<RestQuestList, 'source'> | null> {
+	if (!rest) return Promise.resolve(null)
+	return rest
+		.get({ url, retries: 2 })
+		.then(response => {
+			const body = response?.body
+			const list = body?.quests ?? (Array.isArray(body) ? body : null)
+			if (!Array.isArray(list)) return null
+			const quests = list
+				.map(normalizeQuest)
+				.filter((q): q is Quest => q !== null)
+			log?.debug(`fetchQuests: ${quests.length} quests from GET ${url}`)
+			return {
+				quests,
+				excludedQuestIds: parseExcludedIds(body),
+				accessSuspendedUntil:
+					body?.quest_access_suspended_until ??
+					body?.questAccessSuspendedUntil ??
+					null,
+				enrollmentBlockedUntil:
+					body?.quest_enrollment_blocked_until ??
+					body?.enrollmentBlockedUntil ??
+					null,
+			}
+		})
+		.catch(error => {
+			log?.debug(`GET ${url} failed`, error)
+			return null
+		})
+}
+
+/** Store first (what the Quests screen shows), then REST fallback with metadata. */
+export async function fetchQuestsWithMeta(
+	rest: RestClient | null,
+	store: QuestStoreShape | null,
+	log?: EngineLog,
+): Promise<RestQuestList> {
+	const fromStore = questsFromStore(store)
+	if (fromStore) {
+		log?.debug(`fetchQuests: ${fromStore.length} quests from the QuestStore`)
+		return {
+			quests: fromStore,
+			excludedQuestIds: [],
+			accessSuspendedUntil: null,
+			enrollmentBlockedUntil: null,
+			source: 'store',
+		}
+	}
+
+	for (const url of ['/quests/@me', '/quests/user']) {
+		const result = await restGetQuests(rest, url, log)
+		if (result) return { ...result, source: 'rest' }
+	}
+	log?.error('Could not fetch quests from the store or the API.')
+	return {
+		quests: [],
+		excludedQuestIds: [],
+		accessSuspendedUntil: null,
+		enrollmentBlockedUntil: null,
+		source: 'rest',
 	}
 }
 
-/** Store first (what the Quests screen shows), then REST fallback. */
 export async function fetchQuests(
 	rest: RestClient | null,
 	store: QuestStoreShape | null,
 	log?: EngineLog,
 ): Promise<Quest[]> {
-	const fromStore = questsFromStore(store)
-	if (fromStore) {
-		log?.debug(`fetchQuests: ${fromStore.length} quests from the QuestStore`)
-		return fromStore
-	}
-
-	for (const url of ['/quests/@me', '/quests/user']) {
-		const quests = await restGetQuests(rest, url, log)
-		if (quests) return quests
-	}
-	log?.error('Could not fetch quests from the store or the API.')
-	return []
+	return (await fetchQuestsWithMeta(rest, store, log)).quests
 }
 
 export interface QuestResponse {
