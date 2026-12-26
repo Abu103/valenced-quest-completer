@@ -8,7 +8,7 @@
       "description": "Farms Discord Game Time and Game Variety badges with desktop-identity activity reports, plus instant HypeSquad.",
       "author": "zane (https://github.com/Abu103 \"GitHub\")",
       "channels": {
-        "latest": "1.0.2"
+        "latest": "1.0.3"
       },
       "versions": {
         "1.0.0": {
@@ -49,6 +49,19 @@
               "version": "*"
             }
           }
+        },
+        "1.0.3": {
+          "url": "https://abu103.github.io/valenced-quest-completer/pool/dev.zane.badgecompleter@1.0.3.zip",
+          "sha256": "5c1e25e3ca1e1d998bf438f2a5c1754f289867a705fd0dc5807b42eaadafe8ab",
+          "size": 22528,
+          "dependencies": {
+            "valenced.api": {
+              "version": ">=1 <2"
+            },
+            "discord": {
+              "version": "*"
+            }
+          }
         }
       }
     },
@@ -57,7 +70,7 @@
       "description": "Automatically enrolls in and completes Discord Quests in the background.",
       "author": "zane (https://github.com/Abu103 \"GitHub\")",
       "channels": {
-        "latest": "3.0.2"
+        "latest": "3.0.3"
       },
       "versions": {
         "2.0.0": {
@@ -103,6 +116,19 @@
           "url": "https://abu103.github.io/valenced-quest-completer/pool/dev.zane.questcompleter@3.0.2.zip",
           "sha256": "baac031dc006a2a2fb6c263cdb0985a3b0fdb5ce7112f2b5bc64e27b9e87b24e",
           "size": 31334,
+          "dependencies": {
+            "valenced.api": {
+              "version": ">=1 <2"
+            },
+            "discord": {
+              "version": "*"
+            }
+          }
+        },
+        "3.0.3": {
+          "url": "https://abu103.github.io/valenced-quest-completer/pool/dev.zane.questcompleter@3.0.3.zip",
+          "sha256": "e77c748f909d325f98bfe16876dabf124d0d6d93109f90ed43e3dff55ff18f42",
+          "size": 31538,
           "dependencies": {
             "valenced.api": {
               "version": ">=1 <2"
