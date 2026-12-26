@@ -1,20 +1,56 @@
 {
   "format": 1,
   "name": "Quest Completer Plugins",
-  "description": "Quest Completer for Valenced on Android.",
+  "description": "Quest Completer and Badge Completer for Valenced on Android.",
   "plugins": {
+    "dev.zane.badgecompleter": {
+      "name": "Badge Completer",
+      "description": "Farms Discord Game Time and Game Variety badges with desktop-identity activity reports, plus instant HypeSquad.",
+      "author": "zane (https://github.com/Abu103 \"GitHub\")",
+      "channels": {
+        "latest": "1.0.0"
+      },
+      "versions": {
+        "1.0.0": {
+          "url": "https://abu103.github.io/valenced-quest-completer/pool/dev.zane.badgecompleter@1.0.0.zip",
+          "sha256": "3cb2e09bd47f99a3bb2b577995c808ea5b3f5f975eb7a4a6f03f84f977293165",
+          "size": 17274,
+          "dependencies": {
+            "valenced.api": {
+              "version": ">=1 <2"
+            },
+            "discord": {
+              "version": "*"
+            }
+          }
+        }
+      }
+    },
     "dev.zane.questcompleter": {
       "name": "Quest Completer",
       "description": "Automatically enrolls in and completes Discord Quests in the background.",
       "author": "zane (https://github.com/Abu103 \"GitHub\")",
       "channels": {
-        "latest": "2.0.0"
+        "latest": "3.0.0"
       },
       "versions": {
         "2.0.0": {
           "url": "https://abu103.github.io/valenced-quest-completer/pool/dev.zane.questcompleter@2.0.0.zip",
           "sha256": "819101f5c7ac78e3a8c26b67ad1d5012ffca5143ac6bda0f777982dc5863758f",
           "size": 14726,
+          "dependencies": {
+            "valenced.api": {
+              "version": ">=1 <2"
+            },
+            "discord": {
+              "version": "*"
+            }
+          }
+        },
+        "3.0.0": {
+          "url": "https://abu103.github.io/valenced-quest-completer/pool/dev.zane.questcompleter@3.0.0.zip",
+          "sha256": "4316ba4aa97eef43276bd773d0fad1b5e49dbacf6f0ae2920bcafef4509c2853",
+          "size": 26222,
           "dependencies": {
             "valenced.api": {
               "version": ">=1 <2"
